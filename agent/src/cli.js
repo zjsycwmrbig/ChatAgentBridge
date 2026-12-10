@@ -6,6 +6,15 @@ const os = require('os');
 const path = require('path');
 const { exec, spawn, spawnSync } = require('child_process');
 const WebSocket = require('ws');
+const {
+  DEFAULT_RELAY_URL,
+  getConfigPath,
+  getConfiguredKey,
+  getConfiguredRelay,
+  loadConfig,
+  normalizeRelayUrl,
+  updateConfig,
+} = require('./config');
 
 let nodePty = null;
 try {
@@ -19,7 +28,7 @@ const hasPython3 =
   spawnSync('python3', ['--version'], { stdio: 'ignore' }).status === 0;
 
 function parseArgs(argv) {
-  const args = {};
+  const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const cur = argv[i];
     if (cur === '--help' || cur === '-h') {
@@ -28,6 +37,8 @@ function parseArgs(argv) {
       const key = cur.slice(2);
       const val = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : 'true';
       args[key] = val;
+    } else {
+      args._.push(cur);
     }
   }
   return args;
@@ -158,8 +169,16 @@ function spawnTerminal({ shell, cwd, cols, rows, onData, onExit }) {
 }
 
 function startAgent(options = {}) {
-  const relayUrl = options.relay || process.env.RELAY_URL || 'http://127.0.0.1:8080';
-  const registerKey = options.key ?? process.env.REGISTER_KEY ?? '';
+  const relayUrl =
+    options.relay ||
+    process.env.CHAT_AGENT_RELAY ||
+    process.env.RELAY_URL ||
+    DEFAULT_RELAY_URL;
+  const registerKey =
+    options.key ??
+    process.env.CHAT_AGENT_REGISTER_KEY ??
+    process.env.REGISTER_KEY ??
+    '';
   const baseCwd = path.resolve(options.cwd || process.cwd());
   const shell = options.shell || getDefaultShell();
   const silent = Boolean(options.silent);
@@ -367,33 +386,168 @@ function startAgent(options = {}) {
   return { ready: readyPromise, stop };
 }
 
+function printUsage() {
+  console.log(`ChatAgentBridge 全局命令
+
+直接启动（使用已保存的中转节点和注册密钥）:
+  chat-agent
+
+中转节点:
+  chat-agent relay                  查看当前节点
+  chat-agent relay <URL>            切换并保存中转节点
+  chat-agent relay reset            恢复预设节点 ${DEFAULT_RELAY_URL}
+
+注册密钥（仅首次或更换中转节点时需要）:
+  chat-agent key                    查看是否已保存
+  printf '%s' '<REGISTER_KEY>' | chat-agent key set
+
+其他:
+  chat-agent config                 查看非敏感配置
+  chat-agent --cwd <目录>           指定共享工作目录
+  chat-agent --help                 显示帮助
+
+每次启动后，中转站都会自动生成新的 rt_ 临时密钥，Ctrl+C 后立即失效。
+配置文件: ${getConfigPath()}`);
+}
+
+async function checkRelayHealth(relayUrl) {
+  const healthUrl = `${toHttpUrl(relayUrl)}/health`;
+  const timeout = AbortSignal.timeout(5000);
+  const res = await fetch(healthUrl, { signal: timeout });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const body = await res.json();
+  if (!body || body.ok !== true) throw new Error('relay health response is invalid');
+  return body;
+}
+
+async function runRelayCommand(positionals) {
+  if (positionals.length === 1) {
+    const relay = getConfiguredRelay();
+    console.log(relay);
+    console.log(`预设节点: ${DEFAULT_RELAY_URL}`);
+    return;
+  }
+
+  const requested = positionals.slice(1);
+  if (requested.length === 1 && requested[0] === 'reset') {
+    updateConfig({ relay: DEFAULT_RELAY_URL });
+    console.log(`已恢复预设中转节点: ${DEFAULT_RELAY_URL}`);
+    return;
+  }
+
+  const value = requested[0] === 'set' ? requested[1] : requested[0];
+  if (!value || requested.length > (requested[0] === 'set' ? 2 : 1)) {
+    throw new Error('用法: chat-agent relay <URL> | chat-agent relay reset');
+  }
+
+  const relay = normalizeRelayUrl(value);
+  updateConfig({ relay });
+  console.log(`已切换中转节点: ${relay}`);
+  try {
+    const health = await checkRelayHealth(relay);
+    console.log(`节点健康检查通过，当前隧道数: ${health.activeTunnels ?? 0}`);
+  } catch (err) {
+    console.error(`警告: 节点已保存，但健康检查失败: ${err.message}`);
+  }
+}
+
+async function runKeyCommand(positionals) {
+  if (positionals.length === 1) {
+    const config = loadConfig();
+    if (config.key) {
+      console.log(`注册密钥已保存: ${getConfigPath()}`);
+    } else {
+      console.log('尚未保存注册密钥。');
+      console.log("设置方式: printf '%s' '<REGISTER_KEY>' | chat-agent key set");
+    }
+    return;
+  }
+
+  if (positionals[1] !== 'set' || positionals.length > 3) {
+    throw new Error("用法: printf '%s' '<REGISTER_KEY>' | chat-agent key set");
+  }
+
+  let key = positionals[2];
+  if (!key) {
+    if (process.stdin.isTTY) {
+      throw new Error('请通过标准输入提供注册密钥');
+    }
+    key = fs.readFileSync(0, 'utf8').trim();
+  }
+  if (!key) throw new Error('注册密钥不能为空');
+  updateConfig({ key });
+  console.log(`注册密钥已保存: ${getConfigPath()}`);
+}
+
 if (require.main === module) {
   const args = parseArgs(process.argv.slice(2));
-  if (args.help) {
-    console.log(`用法:
-  node src/cli.js --relay <中转站地址> [--key <注册密钥>] [--cwd <初始目录>] [--shell <Shell路径>]
+  const command = args._[0] || 'start';
 
-示例:
-  node src/cli.js --relay https://relay.example.com --key my-secret
-`);
+  if (args.help || command === 'help') {
+    printUsage();
     process.exit(0);
   }
 
-  const agent = startAgent({
-    relay: args.relay,
-    key: args.key,
-    cwd: args.cwd,
-    shell: args.shell,
-  });
+  if (command === 'relay') {
+    runRelayCommand(args._).catch((err) => {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    });
+  } else if (command === 'key') {
+    runKeyCommand(args._).catch((err) => {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    });
+  } else if (command === 'config') {
+    try {
+      const config = loadConfig();
+      console.log(`配置文件: ${getConfigPath()}`);
+      console.log(`中转节点: ${getConfiguredRelay()}`);
+      console.log(`注册密钥: ${config.key ? '已保存' : '未保存'}`);
+      console.log(`预设节点: ${DEFAULT_RELAY_URL}`);
+    } catch (err) {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    }
+  } else if (command === 'start') {
+    let relay;
+    let key;
+    try {
+      relay = args.relay ? normalizeRelayUrl(args.relay) : getConfiguredRelay();
+      key = args.key ?? getConfiguredKey();
+    } catch (err) {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    }
+    if (!key) {
+      console.error('[agent] 尚未设置注册密钥。');
+      console.error("请先执行: printf '%s' '<REGISTER_KEY>' | chat-agent key set");
+      process.exit(1);
+    }
 
-  agent.ready.catch(() => process.exit(1));
+    const agent = startAgent({
+      relay,
+      key,
+      cwd: args.cwd,
+      shell: args.shell,
+    });
 
-  const shutdown = () => {
-    console.log('\n[agent] 正在关闭隧道...');
-    agent.stop().then(() => process.exit(0));
-  };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+    agent.ready.catch((err) => {
+      console.error(`[agent] 注册失败: ${err.message}`);
+      process.exit(1);
+    });
+
+    const shutdown = () => {
+      console.log('\n[agent] 正在关闭隧道...');
+      agent.stop().then(() => process.exit(0));
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  } else {
+    console.error(`[agent] 未知命令: ${command}`);
+    printUsage();
+    process.exit(1);
+  }
 }
 
-module.exports = { startAgent, buildAgentPrompt };
+module.exports = { startAgent, buildAgentPrompt, parseArgs };

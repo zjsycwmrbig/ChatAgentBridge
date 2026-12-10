@@ -52,10 +52,22 @@ npm start
 ### 3. 启动电脑提供方（本地电脑）
 
 ```bash
-node agent/src/cli.js --relay http://<公网IP或域名>:8080 --key <你的REGISTER_KEY>
+cd agent
+npm install -g .
+
+# 默认节点已预设为 https://relay.example.com
+printf '%s' '<你的REGISTER_KEY>' | chat-agent key set
+chat-agent
 ```
 
-连接成功后，终端会直接打印一段**可直接发给 AI / 调用方的接入提示词**：
+以后只需运行 `chat-agent` 即可。切换中转节点：
+
+```bash
+chat-agent relay https://relay.example.com
+chat-agent relay reset
+```
+
+连接成功后，终端会直接打印一段**可直接发给 AI / 调用方的接入提示词**。每次启动都会由中转站自动生成一个新的 `rt_` 临时密钥：
 
 ```text
 --- 直接复制下面这段提示词发给 AI / 调用方（零配置直连） ---

@@ -4,6 +4,7 @@
   "description": "Host-side CLI agent that establishes a reverse tunnel to relay-term",
   "main": "src/cli.js",
   "bin": {
+    "chat-agent": "./src/cli.js",
     "relay-agent": "./src/cli.js"
   },
   "scripts": {
