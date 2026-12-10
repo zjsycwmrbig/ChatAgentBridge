@@ -1,8 +1,8 @@
 {
-  "name": "relay-term",
+  "name": "chat-agent-bridge",
   "version": "1.0.0",
   "private": true,
-  "description": "Lightweight three-party reverse-tunnel terminal & file gateway over HTTP/WebSocket",
+  "description": "ChatAgentBridge - Zero-config three-party reverse-tunnel terminal & file bridge for AI/Chat Agents over HTTP & WebSocket",
   "scripts": {
     "install:all": "npm --prefix relay install && npm --prefix agent install && npm --prefix client install",
     "start:relay": "npm --prefix relay start",

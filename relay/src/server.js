@@ -29,6 +29,40 @@ function loadEnvFile(envPath) {
 
 loadEnvFile(path.resolve(__dirname, '../.env'));
 
+function buildGuideText(baseUrl, token) {
+  const tk = token || '<YOUR_TEMP_TOKEN>';
+  return `# ChatAgentBridge Caller Guide
+
+You can operate the connected host directly via standard HTTP (zero local setup required) or WebSocket.
+
+- Endpoint: ${baseUrl}
+- Auth Header: Authorization: Bearer ${tk}
+
+## 1. Host Info
+curl -sS "${baseUrl}/info" -H "Authorization: Bearer ${tk}"
+
+## 2. Run Shell Command
+curl -sS -X POST "${baseUrl}/exec" \\
+  -H "Authorization: Bearer ${tk}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"cmd":"pwd && ls -la"}'
+
+Optional JSON fields: "cwd" (relative or absolute path), "timeoutMs" (default 60000).
+
+## 3. Read File
+curl -sS "${baseUrl}/file?path=README.md" -H "Authorization: Bearer ${tk}"
+
+## 4. Write / Upload File
+curl -sS -X PUT "${baseUrl}/file?path=demo.txt" \\
+  -H "Authorization: Bearer ${tk}" \\
+  --data-binary "hello world"
+
+## 5. Interactive Terminal (WebSocket)
+Connect to: ${baseUrl.replace(/^http/, 'ws')}/term?token=${tk}&cols=80&rows=24
+Send raw text for input, or JSON {"type":"resize","cols":120,"rows":40} to resize.
+`;
+}
+
 function createRelayServer(overrides = {}) {
   const PORT = Number(overrides.port ?? process.env.PORT ?? 8080);
   const HOST = overrides.host ?? process.env.HOST ?? '0.0.0.0';
@@ -140,7 +174,10 @@ function createRelayServer(overrides = {}) {
   }
 
   const server = http.createServer(async (req, res) => {
-    const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const proto = req.headers['x-forwarded-proto'] || 'http';
+    const hostHeader = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
+    const baseUrl = `${proto}://${hostHeader}`;
+    const parsedUrl = new URL(req.url, baseUrl);
     const pathname = parsedUrl.pathname;
 
     // Health check
@@ -148,10 +185,20 @@ function createRelayServer(overrides = {}) {
       return sendJson(res, 200, { ok: true, activeTunnels: tunnels.size });
     }
 
-    // All caller endpoints require a valid temporary token
     const token = extractToken(req, parsedUrl);
     const tunnel = token ? tunnels.get(token) : null;
 
+    // Self-describing guide for lightweight Chat Agents (zero local setup)
+    if (req.method === 'GET' && (pathname === '/guide' || pathname === '/')) {
+      const text = buildGuideText(baseUrl, tunnel ? token : '');
+      res.writeHead(200, {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Content-Length': Buffer.byteLength(text),
+      });
+      return res.end(text);
+    }
+
+    // All caller endpoints require a valid temporary token
     if (pathname === '/exec' || pathname === '/file' || pathname === '/info') {
       if (!tunnel) {
         return sendJson(res, 401, { error: 'Invalid or expired tunnel token' });

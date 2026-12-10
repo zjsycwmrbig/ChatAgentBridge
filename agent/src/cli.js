@@ -54,6 +54,19 @@ function getDefaultShell() {
   return process.env.SHELL || '/bin/bash';
 }
 
+function buildAgentPrompt(httpBase, token) {
+  return [
+    '你现在可以通过 ChatAgentBridge 直接操作我的电脑主机（无需安装客户端，直接发 HTTP 请求即可）：',
+    `- 接入点: ${httpBase}`,
+    `- 临时密钥: ${token}`,
+    `- 鉴权方式: HTTP 请求头带 Authorization: Bearer ${token}`,
+    `- 执行命令: POST ${httpBase}/exec  Body: {"cmd": "你的命令"}`,
+    `- 读取文件: GET ${httpBase}/file?path=文件路径`,
+    `- 写入文件: PUT ${httpBase}/file?path=文件路径  (Body 为文件内容)`,
+    `- 完整说明: GET ${httpBase}/guide?token=${token}`,
+  ].join('\n');
+}
+
 function spawnTerminal({ shell, cwd, cols, rows, onData, onExit }) {
   const env = { ...process.env, TERM: 'xterm-256color' };
 
@@ -170,26 +183,25 @@ function startAgent(options = {}) {
       }
 
       if (msg.type === 'registered') {
+        const promptText = buildAgentPrompt(httpBase, msg.token);
         if (!silent) {
           console.log('');
-          console.log('==============================================');
-          console.log('  隧道已建立 (Relay-Term Agent)');
-          console.log('==============================================');
+          console.log('======================================================');
+          console.log('  ChatAgentBridge 隧道已建立');
+          console.log('======================================================');
           console.log(`  接入地址 : ${httpBase}`);
           console.log(`  临时密钥 : ${msg.token}`);
           console.log(`  工作目录 : ${baseCwd}`);
           console.log(`  终端引擎 : ${nodePty ? 'node-pty' : hasPython3 ? 'python3-pty' : 'pipe-shell'}`);
           console.log('');
-          console.log('  快速测试 (HTTP 执行命令):');
-          console.log(
-            `  curl -X POST ${httpBase}/exec -H "Authorization: Bearer ${msg.token}" -H "Content-Type: application/json" -d '{"cmd":"pwd && ls"}'`
-          );
-          console.log('');
+          console.log('--- 直接复制下面这段提示词发给 AI / 调用方（零配置直连） ---');
+          console.log(promptText);
+          console.log('------------------------------------------------------------');
           console.log('  按 Ctrl+C 关闭隧道，临时密钥将立即失效');
-          console.log('==============================================');
+          console.log('======================================================');
           console.log('');
         }
-        resolve({ token: msg.token, httpBase, wsBase });
+        resolve({ token: msg.token, httpBase, wsBase, prompt: promptText });
         return;
       }
 
@@ -357,4 +369,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { startAgent };
+module.exports = { startAgent, buildAgentPrompt };

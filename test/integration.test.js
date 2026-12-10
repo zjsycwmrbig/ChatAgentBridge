@@ -30,7 +30,7 @@ function httpRequest(url, { method = 'GET', headers = {}, body = null } = {}) {
 }
 
 async function run() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-term-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-agent-bridge-test-'));
   const relay = createRelayServer({
     port: 0,
     host: '127.0.0.1',
@@ -66,30 +66,38 @@ async function run() {
     assert.strictEqual(rejected, true, 'Agent with wrong register key should be rejected');
     console.log('[PASS] 2. Wrong REGISTER_KEY rejected');
 
-    // 3. Connect real agent and receive temporary token
+    // 3. Connect real agent and receive temporary token + ready-to-copy prompt
     const agent = startAgent({
       relay: baseUrl,
       key: 'test-register-secret',
       cwd: tmpDir,
       silent: true,
     });
-    const { token } = await agent.ready;
+    const { token, prompt } = await agent.ready;
     assert.ok(token && token.startsWith('rt_'), 'Should receive rt_ temporary token');
+    assert.ok(prompt.includes(token) && prompt.includes(baseUrl), 'Prompt should include endpoint and token');
 
     res = await httpRequest(`${baseUrl}/health`);
     assert.strictEqual(JSON.parse(res.body.toString()).activeTunnels, 1);
-    console.log('[PASS] 3. Agent registered & temporary token issued');
+    console.log('[PASS] 3. Agent registered, temporary token & prompt generated');
 
-    // 4. Reject unauthorized caller request
+    // 4. GET /guide returns self-describing caller instructions
+    res = await httpRequest(`${baseUrl}/guide?token=${encodeURIComponent(token)}`);
+    assert.strictEqual(res.status, 200);
+    const guideText = res.body.toString('utf8');
+    assert.ok(guideText.includes('/exec') && guideText.includes(token));
+    console.log('[PASS] 4. GET /guide zero-config caller instructions');
+
+    // 5. Reject unauthorized caller request
     res = await httpRequest(`${baseUrl}/exec`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer invalid_token' },
       body: JSON.stringify({ cmd: 'echo nope' }),
     });
     assert.strictEqual(res.status, 401);
-    console.log('[PASS] 4. Invalid caller token rejected (401)');
+    console.log('[PASS] 5. Invalid caller token rejected (401)');
 
-    // 5. GET /info
+    // 6. GET /info
     res = await httpRequest(`${baseUrl}/info`, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -97,9 +105,9 @@ async function run() {
     const info = JSON.parse(res.body.toString());
     assert.strictEqual(info.ok, true);
     assert.strictEqual(info.host.cwd, tmpDir);
-    console.log('[PASS] 5. GET /info');
+    console.log('[PASS] 6. GET /info');
 
-    // 6. POST /exec
+    // 7. POST /exec
     res = await httpRequest(`${baseUrl}/exec`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -109,10 +117,10 @@ async function run() {
     const execData = JSON.parse(res.body.toString());
     assert.strictEqual(execData.exitCode, 0);
     assert.ok(execData.stdout.includes('RELAY_EXEC_OK'));
-    console.log('[PASS] 6. POST /exec');
+    console.log('[PASS] 7. POST /exec');
 
-    // 7. PUT /file & GET /file round-trip
-    const payload = Buffer.from('hello relay-term file content\n第二行测试\n', 'utf8');
+    // 8. PUT /file & GET /file round-trip
+    const payload = Buffer.from('hello ChatAgentBridge file content\n第二行测试\n', 'utf8');
     res = await httpRequest(`${baseUrl}/file?path=sub/demo.txt`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${token}` },
@@ -126,9 +134,9 @@ async function run() {
     });
     assert.strictEqual(res.status, 200);
     assert.deepStrictEqual(res.body, payload);
-    console.log('[PASS] 7. PUT /file & GET /file');
+    console.log('[PASS] 8. PUT /file & GET /file');
 
-    // 8. Interactive WS /term
+    // 9. Interactive WS /term
     await new Promise((resolve, reject) => {
       const ws = new WebSocket(`${wsBase}/term?token=${encodeURIComponent(token)}&cols=80&rows=24`);
       let output = '';
@@ -154,9 +162,9 @@ async function run() {
         reject(err);
       });
     });
-    console.log('[PASS] 8. WS /term interactive terminal');
+    console.log('[PASS] 9. WS /term interactive terminal');
 
-    // 9. Stopping agent destroys tunnel & invalidates token immediately
+    // 10. Stopping agent destroys tunnel & invalidates token immediately
     await agent.stop();
     await new Promise((r) => setTimeout(r, 150));
 
@@ -169,9 +177,9 @@ async function run() {
       body: JSON.stringify({ cmd: 'echo should_fail' }),
     });
     assert.strictEqual(res.status, 401);
-    console.log('[PASS] 9. Agent disconnect destroys tunnel & invalidates token');
+    console.log('[PASS] 10. Agent disconnect destroys tunnel & invalidates token');
 
-    console.log('\nAll 9 integration tests passed!');
+    console.log('\nAll 10 integration tests passed!');
   } finally {
     await relay.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

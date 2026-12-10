@@ -1,23 +1,25 @@
-# relay-term
+# ChatAgentBridge
 
-轻量级三方反向隧道终端与文件网关，全程基于 **HTTP / WebSocket** 运行，让没有公网 IP 的电脑可以一键暴露临时终端和文件读写能力，同时让仅支持 HTTP/WebSocket 的调用方获得接近 SSH 的体验。
+轻量级三方反向隧道终端与文件桥接工具，专为 **AI / Chat Agent 零配置直连主机**设计。全程基于 **HTTP / WebSocket** 运行：电脑端一条命令建隧道、自动生成包含接入点和临时密钥的提示词；调用方（AI 助手或脚本）拿到提示词即可零配置直接操作主机，电脑关闭后隧道自动断开、密钥立即失效。
 
 ## 架构概览
 
-- **公网中转站（`relay/`）**：部署在公网服务器（如阿里云），纯内存维护活跃隧道，无数据库。负责鉴权、临时密钥签发以及 HTTP/WebSocket 流量中转。
-- **电脑提供方（`agent/`）**：运行在需要被控制的电脑上。启动命令行后主动连上中转站建立反向隧道，并打印本次会话的**临时密钥**；按 `Ctrl+C` 或关机后隧道自动断开，临时密钥立即失效。
-- **服务调用方（`client/`）**：拿着中转站地址和临时密钥，既可通过 HTTP（`POST /exec`、`GET/PUT /file`）执行命令和读写文件，也可通过 WebSocket（`WS /term`）进入完整交互式终端。
+- **公网中转站（`relay/`）**：部署在公网服务器（如阿里云），纯内存维护活跃隧道，无数据库。负责鉴权、临时密钥签发、HTTP/WebSocket 流量中转，并提供 `/guide` 自描述接口。
+- **电脑提供方（`agent/`）**：运行在需要被控制的电脑上。启动后主动连上中转站建立反向隧道，并直接打印一段**可复制发给 AI 的接入提示词**；按 `Ctrl+C` 或关机后立即断开。
+- **服务调用方（零配置优先）**：
+  - **最轻量用法**：不需要安装任何本地客户端，拿到提示词后直接用 `curl` 或任意语言原生 HTTP 请求即可调用 `/exec` 和 `/file`。
+  - **交互式终端（可选 `client/`）**：需要类 SSH 实时交互终端时，可直接连接 `WS /term` 或使用内置的 `client/src/term.js`。
 
 ## 目录结构
 
 ```text
-relay-term/
-├── relay/                 # 公网中转站（仅依赖 ws）
+ChatAgentBridge/
+├── relay/                 # 公网中转站（仅依赖 ws，纯内存无数据库）
 │   ├── .env.example
 │   └── src/server.js
-├── agent/                 # 电脑提供方 CLI（ws + 可选 node-pty / 自动降级 python3 pty）
+├── agent/                 # 电脑提供方 CLI（启动即输出可复制给 AI 的接入提示词）
 │   └── src/cli.js
-├── client/                # 服务调用方工具与示例
+├── client/                # 可选的交互式终端客户端与调用示例
 │   ├── src/term.js        # 类 SSH 交互式终端 CLI
 │   └── examples/
 │       ├── exec.sh        # curl 调用示例
@@ -36,7 +38,7 @@ relay-term/
 npm run install:all
 ```
 
-### 2. 启动公网中转站（阿里云等公网服务器）
+### 2. 启动公网中转站（公网服务器）
 
 ```bash
 cd relay
@@ -45,7 +47,7 @@ cp .env.example .env
 npm start
 ```
 
-默认监听 `0.0.0.0:8080`。生产环境建议用 Caddy 或 Nginx 反代一层 HTTPS/WSS。
+默认监听 `0.0.0.0:8080`。生产环境建议套一层 Caddy / Nginx 提供 HTTPS/WSS。
 
 ### 3. 启动电脑提供方（本地电脑）
 
@@ -53,67 +55,44 @@ npm start
 node agent/src/cli.js --relay http://<公网IP或域名>:8080 --key <你的REGISTER_KEY>
 ```
 
-连接成功后会在终端打印：
+连接成功后，终端会直接打印一段**可直接发给 AI / 调用方的接入提示词**：
 
 ```text
-==============================================
-  隧道已建立 (Relay-Term Agent)
-==============================================
-  接入地址 : https://relay.example.com
-  临时密钥 : rt_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-  工作目录 : /path/to/your/dir
-  终端引擎 : node-pty
-...
-  按 Ctrl+C 关闭隧道，临时密钥将立即失效
-==============================================
+--- 直接复制下面这段提示词发给 AI / 调用方（零配置直连） ---
+你现在可以通过 ChatAgentBridge 直接操作我的电脑主机（无需安装客户端，直接发 HTTP 请求即可）：
+- 接入点: https://relay.example.com
+- 临时密钥: rt_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+- 鉴权方式: HTTP 请求头带 Authorization: Bearer rt_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+- 执行命令: POST https://relay.example.com/exec  Body: {"cmd": "你的命令"}
+- 读取文件: GET https://relay.example.com/file?path=文件路径
+- 写入文件: PUT https://relay.example.com/file?path=文件路径  (Body 为文件内容)
+- 完整说明: GET https://relay.example.com/guide?token=rt_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+------------------------------------------------------------
 ```
 
-> 说明：电脑端优先使用 `node-pty` 提供完整 PTY 体验；如果本机缺少 C++ 编译环境导致 `node-pty` 未安装，会自动降级使用 `python3` 的 `pty` 模块（Linux/macOS）或管道 Shell，开箱即用。
+把这段话直接粘贴给支持执行命令或发起 HTTP 请求的 AI（如 Gemini、Claude、Codex 等），**无需在调用方做任何安装或配置**，即可立刻执行命令、查看和修改文件。
 
-### 4. 服务调用方连接
+> 说明：电脑端优先使用 `node-pty` 提供完整 PTY 体验；如果本机没有 C++ 编译环境导致 `node-pty` 未安装，会自动降级使用 `python3` 的 `pty` 模块（Linux/macOS）或管道 Shell，开箱即用。
 
-#### 方式 A：交互式终端（类 SSH）
+### 4. 可选：人工交互式终端（类 SSH）
 
 ```bash
 node client/src/term.js --relay http://<公网IP或域名>:8080 --token rt_xxxx
 ```
-
-#### 方式 B：HTTP 执行命令（适合脚本 / AI 调用）
-
-```bash
-curl -X POST http://<公网IP或域名>:8080/exec \
-  -H "Authorization: Bearer rt_xxxx" \
-  -H "Content-Type: application/json" \
-  -d '{"cmd": "pwd && ls -la"}'
-```
-
-#### 方式 C：HTTP 读写文件
-
-```bash
-# 上传 / 写入文件
-curl -X PUT "http://<公网IP或域名>:8080/file?path=hello.txt" \
-  -H "Authorization: Bearer rt_xxxx" \
-  --data-binary "hello world"
-
-# 读取 / 下载文件
-curl "http://<公网IP或域名>:8080/file?path=hello.txt" \
-  -H "Authorization: Bearer rt_xxxx"
-```
-
-也可以参考 `client/examples/exec.sh` 和 `client/examples/client.py`。
 
 ## 接口一览
 
 | 接口 | 方法 / 协议 | 鉴权 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `/health` | `GET` | 无 | 健康检查与当前活跃隧道数 |
+| `/guide` | `GET` | 可选 `?token=` | 返回自描述 Markdown 接入指南（带 token 时自动填充示例） |
 | `/register` | `WS` | `REGISTER_KEY` | 电脑提供方注册反向隧道，获取临时 `token` |
 | `/info` | `GET` | `Bearer <token>` | 获取已连接主机的基本信息 |
 | `/exec` | `POST` | `Bearer <token>` | 执行单条命令，JSON 传 `{"cmd", "cwd?", "timeoutMs?"}` |
 | `/file` | `GET` / `PUT` | `Bearer <token>` | 通过 `?path=...` 读取或写入文件 |
 | `/term` | `WS` | `?token=<token>` | 完整交互式终端，支持 `{"type":"resize","cols":80,"rows":24}` |
 
-## 生产部署（套 HTTPS / WSS）
+## 生产部署（HTTPS / WSS）
 
 使用 Caddy 反代只需 3 行配置（自动申请证书并原生支持 WebSocket）：
 
