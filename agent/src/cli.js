@@ -78,6 +78,31 @@ function buildAgentPrompt(httpBase, token) {
   ].join('\n');
 }
 
+function copyToClipboard(text) {
+  let candidates;
+  if (process.platform === 'darwin') {
+    candidates = [{ command: 'pbcopy', args: [] }];
+  } else if (process.platform === 'win32') {
+    candidates = [{ command: 'clip', args: [] }];
+  } else {
+    candidates = [
+      { command: 'wl-copy', args: [] },
+      { command: 'xclip', args: ['-selection', 'clipboard'] },
+      { command: 'xsel', args: ['--clipboard', '--input'] },
+    ];
+  }
+
+  for (const candidate of candidates) {
+    const result = spawnSync(candidate.command, candidate.args, {
+      input: text,
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    if (!result.error && result.status === 0) return candidate.command;
+  }
+  return null;
+}
+
 function spawnTerminal({ shell, cwd, cols, rows, onData, onExit }) {
   const env = { ...process.env, TERM: 'xterm-256color' };
   const failures = [];
@@ -404,9 +429,11 @@ function printUsage() {
 其他:
   chat-agent config                 查看非敏感配置
   chat-agent --cwd <目录>           指定共享工作目录
+  chat-agent --no-copy              不自动复制接入提示词
   chat-agent --help                 显示帮助
 
-每次启动后，中转站都会自动生成新的 rt_ 临时密钥，Ctrl+C 后立即失效。
+每次启动后，中转站都会自动生成新的 rt_ 临时密钥，并把接入提示词复制到剪贴板；
+Ctrl+C 后临时密钥立即失效。
 配置文件: ${getConfigPath()}`);
 }
 
@@ -532,10 +559,21 @@ if (require.main === module) {
       shell: args.shell,
     });
 
-    agent.ready.catch((err) => {
-      console.error(`[agent] 注册失败: ${err.message}`);
-      process.exit(1);
-    });
+    const shouldCopy = args['no-copy'] !== 'true' && args.copy !== 'false';
+    agent.ready
+      .then(({ prompt }) => {
+        if (!shouldCopy) return;
+        const clipboardCommand = copyToClipboard(prompt);
+        if (clipboardCommand) {
+          console.log(`[agent] 接入提示词已自动复制到剪贴板 (${clipboardCommand})`);
+        } else {
+          console.error('[agent] 未能自动复制提示词，请直接复制上方终端输出。');
+        }
+      })
+      .catch((err) => {
+        console.error(`[agent] 注册失败: ${err.message}`);
+        process.exit(1);
+      });
 
     const shutdown = () => {
       console.log('\n[agent] 正在关闭隧道...');
@@ -550,4 +588,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { startAgent, buildAgentPrompt, parseArgs };
+module.exports = { startAgent, buildAgentPrompt, copyToClipboard, parseArgs };
