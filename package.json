@@ -1,0 +1,12 @@
+{
+  "name": "relay-term",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lightweight three-party reverse-tunnel terminal & file gateway over HTTP/WebSocket",
+  "scripts": {
+    "install:all": "npm --prefix relay install && npm --prefix agent install && npm --prefix client install",
+    "start:relay": "npm --prefix relay start",
+    "start:agent": "npm --prefix agent start",
+    "test": "node test/integration.test.js"
+  }
+}

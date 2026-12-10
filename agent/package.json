@@ -1,0 +1,21 @@
+{
+  "name": "relay-term-agent",
+  "version": "1.0.0",
+  "description": "Host-side CLI agent that establishes a reverse tunnel to relay-term",
+  "main": "src/cli.js",
+  "bin": {
+    "relay-agent": "./src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

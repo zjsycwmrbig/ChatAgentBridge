@@ -1,0 +1,15 @@
+{
+  "name": "relay-term-server",
+  "version": "1.0.0",
+  "description": "Public relay server for relay-term",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
