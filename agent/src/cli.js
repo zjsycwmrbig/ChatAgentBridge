@@ -69,46 +69,77 @@ function buildAgentPrompt(httpBase, token) {
 
 function spawnTerminal({ shell, cwd, cols, rows, onData, onExit }) {
   const env = { ...process.env, TERM: 'xterm-256color' };
+  const failures = [];
 
   // 1. Prefer native node-pty when available
   if (nodePty) {
-    const ptyProc = nodePty.spawn(shell, [], {
-      name: 'xterm-256color',
-      cols,
-      rows,
-      cwd,
-      env,
-    });
-    ptyProc.onData(onData);
-    ptyProc.onExit(({ exitCode }) => onExit(exitCode));
-    return {
-      mode: 'node-pty',
-      write: (data) => ptyProc.write(data),
-      resize: (c, r) => {
-        try {
-          ptyProc.resize(c, r);
-        } catch {}
-      },
-      kill: () => {
-        try {
-          ptyProc.kill();
-        } catch {}
-      },
-    };
+    try {
+      const ptyProc = nodePty.spawn(shell, [], {
+        name: 'xterm-256color',
+        cols,
+        rows,
+        cwd,
+        env,
+      });
+      ptyProc.onData(onData);
+      ptyProc.onExit(({ exitCode }) => onExit(exitCode));
+      return {
+        mode: 'node-pty',
+        write: (data) => ptyProc.write(data),
+        resize: (c, r) => {
+          try {
+            ptyProc.resize(c, r);
+          } catch {}
+        },
+        kill: () => {
+          try {
+            ptyProc.kill();
+          } catch {}
+        },
+      };
+    } catch (err) {
+      // Prebuilt native modules can load but still fail to spawn on newer Node
+      // versions. Fall through to the dependency-free Python PTY instead.
+      failures.push(`node-pty: ${err.message}`);
+    }
   }
 
   // 2. Fallback to python3 pty on Linux/macOS (real PTY, zero native build)
   if (hasPython3) {
-    const proc = spawn('python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1])', shell], {
-      cwd,
-      env,
-      stdio: 'pipe',
-    });
+    try {
+      const proc = spawn('python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1])', shell], {
+        cwd,
+        env,
+        stdio: 'pipe',
+      });
+      proc.stdout.on('data', (buf) => onData(buf.toString('utf8')));
+      proc.stderr.on('data', (buf) => onData(buf.toString('utf8')));
+      proc.on('exit', (code) => onExit(code ?? 0));
+      return {
+        mode: 'python3-pty',
+        write: (data) => {
+          if (!proc.killed && proc.stdin.writable) proc.stdin.write(data);
+        },
+        resize: () => {},
+        kill: () => {
+          try {
+            proc.kill('SIGTERM');
+          } catch {}
+        },
+      };
+    } catch (err) {
+      failures.push(`python3-pty: ${err.message}`);
+    }
+  }
+
+  // 3. Final fallback: plain child_process shell
+  try {
+    const proc = spawn(shell, [], { cwd, env, stdio: 'pipe' });
     proc.stdout.on('data', (buf) => onData(buf.toString('utf8')));
     proc.stderr.on('data', (buf) => onData(buf.toString('utf8')));
     proc.on('exit', (code) => onExit(code ?? 0));
     return {
-      mode: 'python3-pty',
+      mode: 'pipe-shell',
       write: (data) => {
         if (!proc.killed && proc.stdin.writable) proc.stdin.write(data);
       },
@@ -119,25 +150,11 @@ function spawnTerminal({ shell, cwd, cols, rows, onData, onExit }) {
         } catch {}
       },
     };
+  } catch (err) {
+    failures.push(`pipe-shell: ${err.message}`);
   }
 
-  // 3. Final fallback: plain child_process shell
-  const proc = spawn(shell, [], { cwd, env, stdio: 'pipe' });
-  proc.stdout.on('data', (buf) => onData(buf.toString('utf8')));
-  proc.stderr.on('data', (buf) => onData(buf.toString('utf8')));
-  proc.on('exit', (code) => onExit(code ?? 0));
-  return {
-    mode: 'pipe-shell',
-    write: (data) => {
-      if (!proc.killed && proc.stdin.writable) proc.stdin.write(data);
-    },
-    resize: () => {},
-    kill: () => {
-      try {
-        proc.kill('SIGTERM');
-      } catch {}
-    },
-  };
+  throw new Error(`Unable to start terminal (${failures.join('; ')})`);
 }
 
 function startAgent(options = {}) {
@@ -276,18 +293,28 @@ function startAgent(options = {}) {
 
       // 4. Interactive terminal
       if (msg.type === 'term_open' && msg.termId) {
-        const term = spawnTerminal({
-          shell,
-          cwd: baseCwd,
-          cols: Number(msg.cols) || 80,
-          rows: Number(msg.rows) || 24,
-          onData: (data) => send({ type: 'term_out', termId: msg.termId, data }),
-          onExit: (exitCode) => {
-            terms.delete(msg.termId);
-            send({ type: 'term_exit', termId: msg.termId, exitCode });
-          },
-        });
-        terms.set(msg.termId, term);
+        try {
+          const term = spawnTerminal({
+            shell,
+            cwd: baseCwd,
+            cols: Number(msg.cols) || 80,
+            rows: Number(msg.rows) || 24,
+            onData: (data) => send({ type: 'term_out', termId: msg.termId, data }),
+            onExit: (exitCode) => {
+              terms.delete(msg.termId);
+              send({ type: 'term_exit', termId: msg.termId, exitCode });
+            },
+          });
+          terms.set(msg.termId, term);
+        } catch (err) {
+          if (!silent) console.error('[agent] 无法启动终端:', err.message);
+          send({
+            type: 'term_out',
+            termId: msg.termId,
+            data: `\r\n[agent] 无法启动终端: ${err.message}\r\n`,
+          });
+          send({ type: 'term_exit', termId: msg.termId, exitCode: 1 });
+        }
         return;
       }
 

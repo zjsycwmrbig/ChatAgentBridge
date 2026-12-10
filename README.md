@@ -72,7 +72,7 @@ node agent/src/cli.js --relay http://<公网IP或域名>:8080 --key <你的REGIS
 
 把这段话直接粘贴给支持执行命令或发起 HTTP 请求的 AI（如 Gemini、Claude、Codex 等），**无需在调用方做任何安装或配置**，即可立刻执行命令、查看和修改文件。
 
-> 说明：电脑端优先使用 `node-pty` 提供完整 PTY 体验；如果本机没有 C++ 编译环境导致 `node-pty` 未安装，会自动降级使用 `python3` 的 `pty` 模块（Linux/macOS）或管道 Shell，开箱即用。
+> 说明：电脑端优先使用 `node-pty` 提供完整 PTY 体验；如果 `node-pty` 未安装或原生模块无法启动，会自动降级使用 `python3` 的 `pty` 模块（Linux/macOS）或管道 Shell，开箱即用。
 
 ### 4. 可选：人工交互式终端（类 SSH）
 
