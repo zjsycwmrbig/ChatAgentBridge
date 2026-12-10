@@ -5,6 +5,16 @@ const os = require('os');
 const path = require('path');
 
 const DEFAULT_RELAY_URL = 'https://relay.example.com';
+const DEFAULT_PROMPT_TEMPLATE = `你现在可以通过 ChatAgentBridge 直接操作我的电脑主机（无需安装客户端，直接发 HTTP 请求即可）：
+- 接入点: {{relay}}
+- 临时密钥: {{token}}
+- 鉴权方式: HTTP 请求头带 Authorization: Bearer {{token}}
+- 执行命令: POST {{relay}}/exec  Body: {"cmd": "你的命令"}
+- 读取文件: GET {{relay}}/file?path=文件路径
+- 写入文件: PUT {{relay}}/file?path=文件路径  (Body 为文件内容)
+- 完整说明: GET {{guideUrl}}
+- 工作目录: {{cwd}}
+`;
 
 function getConfigPath() {
   if (process.env.CHAT_AGENT_CONFIG) {
@@ -87,13 +97,61 @@ function getConfiguredKey() {
   return process.env.CHAT_AGENT_REGISTER_KEY ?? process.env.REGISTER_KEY ?? config.key ?? '';
 }
 
+function getPromptPath(config = loadConfig()) {
+  if (config.promptFile) {
+    return path.resolve(config.promptFile.replace(/^~(?=$|\/|\\)/, os.homedir()));
+  }
+  return path.join(path.dirname(getConfigPath()), 'prompt.md');
+}
+
+function readPromptTemplate() {
+  const promptPath = getPromptPath();
+  if (!fs.existsSync(promptPath)) {
+    return {
+      template: DEFAULT_PROMPT_TEMPLATE,
+      source: 'default',
+      path: promptPath,
+    };
+  }
+  return {
+    template: fs.readFileSync(promptPath, 'utf8'),
+    source: 'custom',
+    path: promptPath,
+  };
+}
+
+function writePromptTemplate(template) {
+  if (!template || !template.trim()) throw new Error('Prompt template cannot be empty');
+  const promptPath = getPromptPath();
+  const dir = path.dirname(promptPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${promptPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, template, { mode: 0o600 });
+  fs.renameSync(tmpPath, promptPath);
+  try {
+    fs.chmodSync(promptPath, 0o600);
+  } catch {}
+  return promptPath;
+}
+
+function resetPromptTemplate() {
+  const promptPath = getPromptPath();
+  if (fs.existsSync(promptPath)) fs.unlinkSync(promptPath);
+  return promptPath;
+}
+
 module.exports = {
+  DEFAULT_PROMPT_TEMPLATE,
   DEFAULT_RELAY_URL,
   getConfigPath,
   getConfiguredKey,
   getConfiguredRelay,
+  getPromptPath,
   loadConfig,
   normalizeRelayUrl,
+  readPromptTemplate,
+  resetPromptTemplate,
   saveConfig,
   updateConfig,
+  writePromptTemplate,
 };

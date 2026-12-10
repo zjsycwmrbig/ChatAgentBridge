@@ -4,16 +4,22 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const readline = require('readline');
 const { exec, spawn, spawnSync } = require('child_process');
 const WebSocket = require('ws');
 const {
+  DEFAULT_PROMPT_TEMPLATE,
   DEFAULT_RELAY_URL,
   getConfigPath,
   getConfiguredKey,
   getConfiguredRelay,
+  getPromptPath,
   loadConfig,
   normalizeRelayUrl,
+  readPromptTemplate,
+  resetPromptTemplate,
   updateConfig,
+  writePromptTemplate,
 } = require('./config');
 
 let nodePty = null;
@@ -65,17 +71,19 @@ function getDefaultShell() {
   return process.env.SHELL || '/bin/bash';
 }
 
-function buildAgentPrompt(httpBase, token) {
-  return [
-    '你现在可以通过 ChatAgentBridge 直接操作我的电脑主机（无需安装客户端，直接发 HTTP 请求即可）：',
-    `- 接入点: ${httpBase}`,
-    `- 临时密钥: ${token}`,
-    `- 鉴权方式: HTTP 请求头带 Authorization: Bearer ${token}`,
-    `- 执行命令: POST ${httpBase}/exec  Body: {"cmd": "你的命令"}`,
-    `- 读取文件: GET ${httpBase}/file?path=文件路径`,
-    `- 写入文件: PUT ${httpBase}/file?path=文件路径  (Body 为文件内容)`,
-    `- 完整说明: GET ${httpBase}/guide?token=${token}`,
-  ].join('\n');
+function buildAgentPrompt(httpBase, token, context = {}, template = DEFAULT_PROMPT_TEMPLATE) {
+  const values = {
+    relay: httpBase,
+    token,
+    authHeader: `Authorization: Bearer ${token}`,
+    cwd: context.cwd || process.cwd(),
+    hostname: context.hostname || os.hostname(),
+    platform: context.platform || `${process.platform}-${process.arch}`,
+    guideUrl: `${httpBase}/guide?token=${token}`,
+  };
+  return String(template).replace(/{{\s*([a-zA-Z0-9_]+)\s*}}/g, (match, key) => {
+    return Object.prototype.hasOwnProperty.call(values, key) ? values[key] : match;
+  });
 }
 
 function copyToClipboard(text) {
@@ -101,6 +109,84 @@ function copyToClipboard(text) {
     if (!result.error && result.status === 0) return candidate.command;
   }
   return null;
+}
+
+function supportsColor() {
+  return Boolean(process.stdout.isTTY && !process.env.NO_COLOR);
+}
+
+function ansi(text, code) {
+  if (!supportsColor()) return text;
+  return `\x1b[${code}m${text}\x1b[0m`;
+}
+
+function printStatusPanel({ relay, token, cwd, health, promptSource, clipboardTool, autoCopy }) {
+  const width = 66;
+  const line = '─'.repeat(width);
+  const clipboardStatus = autoCopy
+    ? clipboardTool
+      ? `已复制 (${clipboardTool})`
+      : '自动复制失败'
+    : '自动复制已关闭';
+
+  console.log('');
+  console.log(ansi(`╭${line}╮`, '36'));
+  console.log(
+    `${ansi('│', '36')}  ${ansi('ChatAgentBridge', '1;36')}  ${ansi('● ONLINE', '1;32')}${' '.repeat(
+      Math.max(width - 31, 0)
+    )}${ansi('│', '36')}`
+  );
+  console.log(ansi(`╰${line}╯`, '36'));
+  console.log(`${ansi('  中转站   ', '2')}${relay}`);
+  console.log(
+    `${ansi('  节点状态 ', '2')}${ansi('在线', '32')} · ${
+      health.activeTunnels ?? '?'
+    } 个活跃隧道`
+  );
+  console.log(`${ansi('  工作目录 ', '2')}${cwd}`);
+  console.log(`${ansi('  临时密钥 ', '2')}${token}`);
+  console.log(`${ansi('  提示词   ', '2')}${promptSource}`);
+  console.log(`${ansi('  剪贴板   ', '2')}${clipboardStatus}`);
+  console.log('');
+  console.log(
+    ansi('  [c] ', '1;36') +
+      '再次复制提示词   ' +
+      ansi('[r] ', '1;36') +
+      '刷新节点状态   ' +
+      ansi('[q] ', '1;36') +
+      '退出'
+  );
+  console.log('');
+  console.log(ansi(`── 可直接发送给服务调用方的提示词 ${'─'.repeat(27)}`, '2'));
+}
+
+function setupInteractiveControls({ onCopy, onRefresh, onQuit }) {
+  if (!process.stdin.isTTY) return () => {};
+
+  const previousRawMode = Boolean(process.stdin.isRaw);
+  readline.emitKeypressEvents(process.stdin);
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+
+  const onKeypress = (str, key) => {
+    if (key && key.ctrl && key.name === 'c') {
+      onQuit();
+      return;
+    }
+    const pressed = String(str || '').toLowerCase();
+    if (pressed === 'c') onCopy();
+    else if (pressed === 'r') onRefresh();
+    else if (pressed === 'q') onQuit();
+  };
+
+  process.stdin.on('keypress', onKeypress);
+  return () => {
+    process.stdin.removeListener('keypress', onKeypress);
+    try {
+      process.stdin.setRawMode(previousRawMode);
+    } catch {}
+    process.stdin.pause();
+  };
 }
 
 function spawnTerminal({ shell, cwd, cols, rows, onData, onExit }) {
@@ -207,6 +293,7 @@ function startAgent(options = {}) {
   const baseCwd = path.resolve(options.cwd || process.cwd());
   const shell = options.shell || getDefaultShell();
   const silent = Boolean(options.silent);
+  const promptTemplate = options.promptTemplate || DEFAULT_PROMPT_TEMPLATE;
 
   const wsBase = toWsUrl(relayUrl);
   const httpBase = toHttpUrl(relayUrl);
@@ -244,7 +331,16 @@ function startAgent(options = {}) {
       }
 
       if (msg.type === 'registered') {
-        const promptText = buildAgentPrompt(httpBase, msg.token);
+        const promptText = buildAgentPrompt(
+          httpBase,
+          msg.token,
+          {
+            cwd: baseCwd,
+            hostname: os.hostname(),
+            platform: `${process.platform}-${process.arch}`,
+          },
+          promptTemplate
+        );
         if (!silent) {
           console.log('');
           console.log('======================================================');
@@ -426,6 +522,16 @@ function printUsage() {
   chat-agent key                    查看是否已保存
   printf '%s' '<REGISTER_KEY>' | chat-agent key set
 
+提示词:
+  chat-agent prompt                 查看提示词配置
+  chat-agent prompt edit            使用 $EDITOR 编辑自定义提示词
+  chat-agent prompt show            显示当前提示词模板
+  chat-agent prompt set <文件>      从文件导入提示词模板
+  chat-agent prompt reset           恢复默认提示词
+
+可用变量:
+  {{relay}} {{token}} {{authHeader}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}}
+
 其他:
   chat-agent config                 查看非敏感配置
   chat-agent --cwd <目录>           指定共享工作目录
@@ -506,6 +612,62 @@ async function runKeyCommand(positionals) {
   console.log(`注册密钥已保存: ${getConfigPath()}`);
 }
 
+function openPromptEditor() {
+  const promptInfo = readPromptTemplate();
+  if (promptInfo.source === 'default') {
+    writePromptTemplate(DEFAULT_PROMPT_TEMPLATE);
+  }
+
+  const editor = process.env.VISUAL || process.env.EDITOR || 'vi';
+  const parts = editor.trim().split(/\s+/);
+  const command = parts.shift();
+  const result = spawnSync(command, [...parts, getPromptPath()], { stdio: 'inherit' });
+  if (result.error) throw new Error(`无法启动编辑器 ${command}: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`编辑器退出码: ${result.status}`);
+  console.log(`提示词已保存: ${getPromptPath()}`);
+}
+
+function runPromptCommand(positionals) {
+  const action = positionals[1] || 'status';
+  if (action === 'status') {
+    const promptInfo = readPromptTemplate();
+    console.log(`提示词来源: ${promptInfo.source === 'custom' ? '自定义' : '默认模板'}`);
+    console.log(`提示词文件: ${promptInfo.path}`);
+    console.log('可用变量: {{relay}} {{token}} {{authHeader}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}}');
+    return;
+  }
+  if (action === 'show') {
+    const template = readPromptTemplate().template;
+    process.stdout.write(template);
+    if (!template.endsWith('\n')) process.stdout.write('\n');
+    return;
+  }
+  if (action === 'edit') {
+    openPromptEditor();
+    return;
+  }
+  if (action === 'reset') {
+    const promptPath = resetPromptTemplate();
+    console.log(`已恢复默认提示词，并移除自定义文件: ${promptPath}`);
+    return;
+  }
+  if (action === 'set') {
+    let template;
+    if (positionals[2]) {
+      template = fs.readFileSync(path.resolve(positionals[2]), 'utf8');
+    } else {
+      if (process.stdin.isTTY) {
+        throw new Error('用法: chat-agent prompt set <文件>');
+      }
+      template = fs.readFileSync(0, 'utf8');
+    }
+    const promptPath = writePromptTemplate(template);
+    console.log(`自定义提示词已保存: ${promptPath}`);
+    return;
+  }
+  throw new Error('用法: chat-agent prompt [show|edit|set <文件>|reset]');
+}
+
 if (require.main === module) {
   const args = parseArgs(process.argv.slice(2));
   const command = args._[0] || 'start';
@@ -525,6 +687,13 @@ if (require.main === module) {
       console.error(`[agent] ${err.message}`);
       process.exit(1);
     });
+  } else if (command === 'prompt') {
+    try {
+      runPromptCommand(args._);
+    } catch (err) {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    }
   } else if (command === 'config') {
     try {
       const config = loadConfig();
@@ -539,9 +708,11 @@ if (require.main === module) {
   } else if (command === 'start') {
     let relay;
     let key;
+    let promptInfo;
     try {
       relay = args.relay ? normalizeRelayUrl(args.relay) : getConfiguredRelay();
       key = args.key ?? getConfiguredKey();
+      promptInfo = readPromptTemplate();
     } catch (err) {
       console.error(`[agent] ${err.message}`);
       process.exit(1);
@@ -557,17 +728,77 @@ if (require.main === module) {
       key,
       cwd: args.cwd,
       shell: args.shell,
+      promptTemplate: promptInfo.template,
+      silent: true,
     });
+
+    let shuttingDown = false;
+    let cleanupControls = () => {};
+    const shutdown = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      cleanupControls();
+      console.log('\n[agent] 正在关闭隧道...');
+      agent.stop().then(() => process.exit(0));
+    };
 
     const shouldCopy = args['no-copy'] !== 'true' && args.copy !== 'false';
     agent.ready
-      .then(({ prompt }) => {
-        if (!shouldCopy) return;
-        const clipboardCommand = copyToClipboard(prompt);
-        if (clipboardCommand) {
-          console.log(`[agent] 接入提示词已自动复制到剪贴板 (${clipboardCommand})`);
+      .then(async ({ token, httpBase, prompt }) => {
+        let health = { activeTunnels: 1 };
+        try {
+          health = await checkRelayHealth(httpBase);
+        } catch {}
+
+        const clipboardCommand = shouldCopy ? copyToClipboard(prompt) : null;
+        printStatusPanel({
+          relay: httpBase,
+          token,
+          cwd: path.resolve(args.cwd || process.cwd()),
+          health,
+          promptSource:
+            promptInfo.source === 'custom' ? `自定义 (${promptInfo.path})` : '默认模板',
+          clipboardTool: clipboardCommand,
+          autoCopy: shouldCopy,
+        });
+        console.log(prompt);
+        console.log(ansi(`\n── 按 Ctrl+C 或 q 关闭隧道，临时密钥将立即失效 ${'─'.repeat(16)}`, '2'));
+
+        const copyPrompt = () => {
+          const tool = copyToClipboard(prompt);
+          if (tool) {
+            console.log(`\r\n${ansi('[agent] ✓ 接入提示词已复制到剪贴板', '32')} (${tool})`);
+          } else {
+            console.log(`\r\n${ansi('[agent] 未能访问系统剪贴板', '31')}`);
+          }
+        };
+        const refreshStatus = () => {
+          checkRelayHealth(httpBase)
+            .then((nextHealth) => {
+              console.log(
+                `\r\n${ansi('[agent] ✓ 中转站在线', '32')} · ${
+                  nextHealth.activeTunnels ?? 0
+                } 个活跃隧道`
+              );
+            })
+            .catch((err) => {
+              console.log(`\r\n${ansi(`[agent] 中转站状态检查失败: ${err.message}`, '31')}`);
+            });
+        };
+
+        cleanupControls = setupInteractiveControls({
+          onCopy: copyPrompt,
+          onRefresh: refreshStatus,
+          onQuit: shutdown,
+        });
+        if (shouldCopy && clipboardCommand) {
+          console.log(
+            ansi(`[agent] 启动时已自动复制提示词；按 c 可随时再次复制。`, '2')
+          );
+        } else if (!shouldCopy) {
+          console.log(ansi('[agent] 自动复制已关闭；按 c 可手动复制提示词。', '2'));
         } else {
-          console.error('[agent] 未能自动复制提示词，请直接复制上方终端输出。');
+          console.log(ansi('[agent] 自动复制失败；按 c 可重试。', '33'));
         }
       })
       .catch((err) => {
@@ -575,10 +806,6 @@ if (require.main === module) {
         process.exit(1);
       });
 
-    const shutdown = () => {
-      console.log('\n[agent] 正在关闭隧道...');
-      agent.stop().then(() => process.exit(0));
-    };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
   } else {
