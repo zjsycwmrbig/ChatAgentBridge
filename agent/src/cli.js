@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
-const { exec, spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const WebSocket = require('ws');
 const {
   DEFAULT_PROMPT_TEMPLATE,
@@ -21,6 +21,9 @@ const {
   updateConfig,
   writePromptTemplate,
 } = require('./config');
+const { CHUNK_SIZE, decodeFrame } = require('./frame');
+const { createHostOps } = require('./host-ops');
+const { createAgentHttpBridge } = require('./http-handler');
 
 let nodePty = null;
 try {
@@ -71,11 +74,34 @@ function getDefaultShell() {
   return process.env.SHELL || '/bin/bash';
 }
 
+function buildMcpClientConfig(mcpUrl, token) {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        'chat-agent-bridge': {
+          type: 'http',
+          url: mcpUrl,
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+}
+
 function buildAgentPrompt(httpBase, token, context = {}, template = DEFAULT_PROMPT_TEMPLATE) {
+  const tunnelId = context.tunnelId || '';
+  const mcpUrl = tunnelId ? `${httpBase}/t/${tunnelId}/mcp` : `${httpBase}/mcp`;
   const values = {
     relay: httpBase,
+    mcpUrl,
+    tunnelId,
     token,
     authHeader: `Authorization: Bearer ${token}`,
+    mcpConfigJson: buildMcpClientConfig(mcpUrl, token),
     cwd: context.cwd || process.cwd(),
     hostname: context.hostname || os.hostname(),
     platform: context.platform || `${process.platform}-${process.arch}`,
@@ -120,7 +146,17 @@ function ansi(text, code) {
   return `\x1b[${code}m${text}\x1b[0m`;
 }
 
-function printStatusPanel({ relay, token, cwd, health, promptSource, clipboardTool, autoCopy }) {
+function printStatusPanel({
+  relay,
+  mcpUrl,
+  tunnelId,
+  token,
+  cwd,
+  health,
+  promptSource,
+  clipboardTool,
+  autoCopy,
+}) {
   const width = 66;
   const line = '─'.repeat(width);
   const clipboardStatus = autoCopy
@@ -138,6 +174,10 @@ function printStatusPanel({ relay, token, cwd, health, promptSource, clipboardTo
   );
   console.log(ansi(`╰${line}╯`, '36'));
   console.log(`${ansi('  中转站   ', '2')}${relay}`);
+  console.log(`${ansi('  MCP 端点 ', '2')}${mcpUrl}`);
+  if (tunnelId) {
+    console.log(`${ansi('  隧道 ID  ', '2')}${tunnelId}`);
+  }
   console.log(
     `${ansi('  节点状态 ', '2')}${ansi('在线', '32')} · ${
       health.activeTunnels ?? '?'
@@ -150,17 +190,19 @@ function printStatusPanel({ relay, token, cwd, health, promptSource, clipboardTo
   console.log('');
   console.log(
     ansi('  [c] ', '1;36') +
-      '再次复制提示词   ' +
+      '复制提示词   ' +
+      ansi('[m] ', '1;36') +
+      '复制 MCP JSON   ' +
       ansi('[r] ', '1;36') +
-      '刷新节点状态   ' +
+      '刷新状态   ' +
       ansi('[q] ', '1;36') +
       '退出'
   );
   console.log('');
-  console.log(ansi(`── 可直接发送给服务调用方的提示词 ${'─'.repeat(27)}`, '2'));
+  console.log(ansi(`── 可直接发送给服务调用方的接入信息 ${'─'.repeat(25)}`, '2'));
 }
 
-function setupInteractiveControls({ onCopy, onRefresh, onQuit }) {
+function setupInteractiveControls({ onCopy, onCopyMcp, onRefresh, onQuit }) {
   if (!process.stdin.isTTY) return () => {};
 
   const previousRawMode = Boolean(process.stdin.isRaw);
@@ -175,6 +217,7 @@ function setupInteractiveControls({ onCopy, onRefresh, onQuit }) {
     }
     const pressed = String(str || '').toLowerCase();
     if (pressed === 'c') onCopy();
+    else if (pressed === 'm') onCopyMcp();
     else if (pressed === 'r') onRefresh();
     else if (pressed === 'q') onQuit();
   };
@@ -193,7 +236,6 @@ function spawnTerminal({ shell, cwd, cols, rows, onData, onExit }) {
   const env = { ...process.env, TERM: 'xterm-256color' };
   const failures = [];
 
-  // 1. Prefer native node-pty when available
   if (nodePty) {
     try {
       const ptyProc = nodePty.spawn(shell, [], {
@@ -220,13 +262,10 @@ function spawnTerminal({ shell, cwd, cols, rows, onData, onExit }) {
         },
       };
     } catch (err) {
-      // Prebuilt native modules can load but still fail to spawn on newer Node
-      // versions. Fall through to the dependency-free Python PTY instead.
       failures.push(`node-pty: ${err.message}`);
     }
   }
 
-  // 2. Fallback to python3 pty on Linux/macOS (real PTY, zero native build)
   if (hasPython3) {
     try {
       const proc = spawn('python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1])', shell], {
@@ -254,7 +293,6 @@ function spawnTerminal({ shell, cwd, cols, rows, onData, onExit }) {
     }
   }
 
-  // 3. Final fallback: plain child_process shell
   try {
     const proc = spawn(shell, [], { cwd, env, stdio: 'pipe' });
     proc.stdout.on('data', (buf) => onData(buf.toString('utf8')));
@@ -311,18 +349,33 @@ function startAgent(options = {}) {
   const terms = new Map();
 
   let ws;
+  let httpBridge = null;
+  let activeToken = '';
   let stopped = false;
 
   const readyPromise = new Promise((resolve, reject) => {
-    ws = new WebSocket(registerUrl);
+    ws = new WebSocket(registerUrl, { perMessageDeflate: false });
 
-    const send = (obj) => {
+    const sendControl = (obj) => {
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(obj));
+        ws.send(JSON.stringify(obj), { binary: false, compress: false });
       }
     };
 
-    ws.on('message', (raw) => {
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) {
+        if (!httpBridge) return;
+        let frame;
+        try {
+          frame = decodeFrame(raw);
+        } catch (err) {
+          if (!silent) console.error('[agent] 收到无效二进制帧:', err.message);
+          return;
+        }
+        httpBridge.handleFrame(frame);
+        return;
+      }
+
       let msg;
       try {
         msg = JSON.parse(raw.toString('utf8'));
@@ -331,10 +384,30 @@ function startAgent(options = {}) {
       }
 
       if (msg.type === 'registered') {
+        activeToken = msg.token;
+        const tunnelId = msg.tunnelId || '';
+        const protocolVersion = Number(msg.protocolVersion) || 2;
+        const chunkSize = Number(msg.chunkSize) || CHUNK_SIZE;
+        const hostOps = createHostOps({
+          baseCwd,
+          createdAt: new Date().toISOString(),
+          tunnelId,
+          protocolVersion,
+        });
+        httpBridge = createAgentHttpBridge({
+          ws,
+          hostOps,
+          getToken: () => activeToken,
+          chunkSize,
+        });
+
+        const mcpUrl = tunnelId ? `${httpBase}/t/${tunnelId}/mcp` : `${httpBase}/mcp`;
+        const mcpConfigJson = buildMcpClientConfig(mcpUrl, msg.token);
         const promptText = buildAgentPrompt(
           httpBase,
           msg.token,
           {
+            tunnelId,
             cwd: baseCwd,
             hostname: os.hostname(),
             platform: `${process.platform}-${process.arch}`,
@@ -344,94 +417,34 @@ function startAgent(options = {}) {
         if (!silent) {
           console.log('');
           console.log('======================================================');
-          console.log('  ChatAgentBridge 隧道已建立');
+          console.log('  ChatAgentBridge 隧道已建立 (Host MCP / Protocol v2)');
           console.log('======================================================');
-          console.log(`  接入地址 : ${httpBase}`);
+          console.log(`  中转地址 : ${httpBase}`);
+          console.log(`  MCP 端点 : ${mcpUrl}`);
+          if (tunnelId) console.log(`  隧道 ID  : ${tunnelId}`);
           console.log(`  临时密钥 : ${msg.token}`);
           console.log(`  工作目录 : ${baseCwd}`);
           console.log(`  终端引擎 : ${nodePty ? 'node-pty' : hasPython3 ? 'python3-pty' : 'pipe-shell'}`);
           console.log('');
-          console.log('--- 直接复制下面这段提示词发给 AI / 调用方（零配置直连） ---');
           console.log(promptText);
-          console.log('------------------------------------------------------------');
           console.log('  按 Ctrl+C 关闭隧道，临时密钥将立即失效');
           console.log('======================================================');
           console.log('');
         }
-        resolve({ token: msg.token, httpBase, wsBase, prompt: promptText });
-        return;
-      }
-
-      // 1. Single command execution
-      if (msg.type === 'exec') {
-        const execCwd = msg.cwd ? path.resolve(baseCwd, msg.cwd) : baseCwd;
-        const timeout = Number(msg.timeoutMs) || 60000;
-        exec(
-          msg.cmd,
-          { cwd: execCwd, timeout, maxBuffer: 10 * 1024 * 1024 },
-          (err, stdout, stderr) => {
-            send({
-              type: 'exec_res',
-              reqId: msg.reqId,
-              stdout: stdout || '',
-              stderr: stderr || '',
-              exitCode: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
-              error: err && err.killed ? 'Command timed out' : undefined,
-            });
-          }
-        );
-        return;
-      }
-
-      // 2. Read file
-      if (msg.type === 'file_read') {
-        const target = path.resolve(baseCwd, msg.path);
-        fs.readFile(target, (err, data) => {
-          if (err) {
-            send({
-              type: 'file_read_res',
-              reqId: msg.reqId,
-              error: err.message,
-              statusCode: err.code === 'ENOENT' ? 404 : 400,
-            });
-            return;
-          }
-          send({
-            type: 'file_read_res',
-            reqId: msg.reqId,
-            path: target,
-            size: data.length,
-            dataBase64: data.toString('base64'),
-          });
+        resolve({
+          token: msg.token,
+          tunnelId,
+          protocolVersion,
+          httpBase,
+          wsBase,
+          mcpUrl,
+          mcpConfigJson,
+          prompt: promptText,
         });
         return;
       }
 
-      // 3. Write file
-      if (msg.type === 'file_write') {
-        const target = path.resolve(baseCwd, msg.path);
-        try {
-          fs.mkdirSync(path.dirname(target), { recursive: true });
-          const buf = Buffer.from(msg.dataBase64 || '', 'base64');
-          fs.writeFileSync(target, buf);
-          send({
-            type: 'file_write_res',
-            reqId: msg.reqId,
-            path: target,
-            bytesWritten: buf.length,
-          });
-        } catch (err) {
-          send({
-            type: 'file_write_res',
-            reqId: msg.reqId,
-            error: err.message,
-            statusCode: 400,
-          });
-        }
-        return;
-      }
-
-      // 4. Interactive terminal
+      // Interactive WebSocket terminal control frames
       if (msg.type === 'term_open' && msg.termId) {
         try {
           const term = spawnTerminal({
@@ -439,21 +452,21 @@ function startAgent(options = {}) {
             cwd: baseCwd,
             cols: Number(msg.cols) || 80,
             rows: Number(msg.rows) || 24,
-            onData: (data) => send({ type: 'term_out', termId: msg.termId, data }),
+            onData: (data) => sendControl({ type: 'term_out', termId: msg.termId, data }),
             onExit: (exitCode) => {
               terms.delete(msg.termId);
-              send({ type: 'term_exit', termId: msg.termId, exitCode });
+              sendControl({ type: 'term_exit', termId: msg.termId, exitCode });
             },
           });
           terms.set(msg.termId, term);
         } catch (err) {
           if (!silent) console.error('[agent] 无法启动终端:', err.message);
-          send({
+          sendControl({
             type: 'term_out',
             termId: msg.termId,
             data: `\r\n[agent] 无法启动终端: ${err.message}\r\n`,
           });
-          send({ type: 'term_exit', termId: msg.termId, exitCode: 1 });
+          sendControl({ type: 'term_exit', termId: msg.termId, exitCode: 1 });
         }
         return;
       }
@@ -485,6 +498,7 @@ function startAgent(options = {}) {
     });
 
     ws.on('close', (code, reason) => {
+      if (httpBridge) httpBridge.destroyAll();
       for (const term of terms.values()) term.kill();
       terms.clear();
       if (!stopped && !silent) {
@@ -495,6 +509,7 @@ function startAgent(options = {}) {
 
   function stop() {
     stopped = true;
+    if (httpBridge) httpBridge.destroyAll();
     for (const term of terms.values()) term.kill();
     terms.clear();
     return new Promise((resolve) => {
@@ -504,7 +519,11 @@ function startAgent(options = {}) {
     });
   }
 
-  return { ready: readyPromise, stop };
+  return {
+    ready: readyPromise,
+    stop,
+    getActiveStreamCount: () => (httpBridge ? httpBridge.streams.size : 0),
+  };
 }
 
 function printUsage() {
@@ -530,7 +549,7 @@ function printUsage() {
   chat-agent prompt reset           恢复默认提示词
 
 可用变量:
-  {{relay}} {{token}} {{authHeader}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}}
+  {{relay}} {{mcpUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}}
 
 其他:
   chat-agent config                 查看非敏感配置
@@ -538,8 +557,8 @@ function printUsage() {
   chat-agent --no-copy              不自动复制接入提示词
   chat-agent --help                 显示帮助
 
-每次启动后，中转站都会自动生成新的 rt_ 临时密钥，并把接入提示词复制到剪贴板；
-Ctrl+C 后临时密钥立即失效。
+每次启动后，中转站都会自动生成新的 rt_<tunnelId>_<secret> 临时密钥，
+MCP 服务端运行在本机 agent 进程内，Ctrl+C 后临时密钥立即失效。
 配置文件: ${getConfigPath()}`);
 }
 
@@ -633,7 +652,9 @@ function runPromptCommand(positionals) {
     const promptInfo = readPromptTemplate();
     console.log(`提示词来源: ${promptInfo.source === 'custom' ? '自定义' : '默认模板'}`);
     console.log(`提示词文件: ${promptInfo.path}`);
-    console.log('可用变量: {{relay}} {{token}} {{authHeader}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}}');
+    console.log(
+      '可用变量: {{relay}} {{mcpUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}}'
+    );
     return;
   }
   if (action === 'show') {
@@ -744,7 +765,7 @@ if (require.main === module) {
 
     const shouldCopy = args['no-copy'] !== 'true' && args.copy !== 'false';
     agent.ready
-      .then(async ({ token, httpBase, prompt }) => {
+      .then(async ({ token, tunnelId, httpBase, mcpUrl, mcpConfigJson, prompt }) => {
         let health = { activeTunnels: 1 };
         try {
           health = await checkRelayHealth(httpBase);
@@ -753,6 +774,8 @@ if (require.main === module) {
         const clipboardCommand = shouldCopy ? copyToClipboard(prompt) : null;
         printStatusPanel({
           relay: httpBase,
+          mcpUrl,
+          tunnelId,
           token,
           cwd: path.resolve(args.cwd || process.cwd()),
           health,
@@ -768,6 +791,14 @@ if (require.main === module) {
           const tool = copyToClipboard(prompt);
           if (tool) {
             console.log(`\r\n${ansi('[agent] ✓ 接入提示词已复制到剪贴板', '32')} (${tool})`);
+          } else {
+            console.log(`\r\n${ansi('[agent] 未能访问系统剪贴板', '31')}`);
+          }
+        };
+        const copyMcp = () => {
+          const tool = copyToClipboard(mcpConfigJson);
+          if (tool) {
+            console.log(`\r\n${ansi('[agent] ✓ MCP 客户端 JSON 配置已复制到剪贴板', '32')} (${tool})`);
           } else {
             console.log(`\r\n${ansi('[agent] 未能访问系统剪贴板', '31')}`);
           }
@@ -788,17 +819,18 @@ if (require.main === module) {
 
         cleanupControls = setupInteractiveControls({
           onCopy: copyPrompt,
+          onCopyMcp: copyMcp,
           onRefresh: refreshStatus,
           onQuit: shutdown,
         });
         if (shouldCopy && clipboardCommand) {
           console.log(
-            ansi(`[agent] 启动时已自动复制提示词；按 c 可随时再次复制。`, '2')
+            ansi('[agent] 启动时已自动复制接入信息；按 c 重复制，按 m 复制 MCP JSON。', '2')
           );
         } else if (!shouldCopy) {
-          console.log(ansi('[agent] 自动复制已关闭；按 c 可手动复制提示词。', '2'));
+          console.log(ansi('[agent] 自动复制已关闭；按 c 复制提示词，按 m 复制 MCP JSON。', '2'));
         } else {
-          console.log(ansi('[agent] 自动复制失败；按 c 可重试。', '33'));
+          console.log(ansi('[agent] 自动复制失败；按 c 重试，按 m 复制 MCP JSON。', '33'));
         }
       })
       .catch((err) => {
@@ -815,4 +847,10 @@ if (require.main === module) {
   }
 }
 
-module.exports = { startAgent, buildAgentPrompt, copyToClipboard, parseArgs };
+module.exports = {
+  startAgent,
+  buildAgentPrompt,
+  buildMcpClientConfig,
+  copyToClipboard,
+  parseArgs,
+};

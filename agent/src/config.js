@@ -5,15 +5,13 @@ const os = require('os');
 const path = require('path');
 
 const DEFAULT_RELAY_URL = 'https://relay.example.com';
-const DEFAULT_PROMPT_TEMPLATE = `你现在可以通过 ChatAgentBridge 直接操作我的电脑主机（无需安装客户端，直接发 HTTP 请求即可）：
-- 接入点: {{relay}}
-- 临时密钥: {{token}}
-- 鉴权方式: HTTP 请求头带 Authorization: Bearer {{token}}
-- 执行命令: POST {{relay}}/exec  Body: {"cmd": "你的命令"}
-- 读取文件: GET {{relay}}/file?path=文件路径
-- 写入文件: PUT {{relay}}/file?path=文件路径  (Body 为文件内容)
-- 完整说明: GET {{guideUrl}}
+const DEFAULT_PROMPT_TEMPLATE = `ChatAgentBridge 已就绪（主机端 MCP Streamable HTTP，关闭本地命令行后临时密钥立即失效）：
+- MCP 端点: {{mcpUrl}}
+- 鉴权方式: {{authHeader}}
+- 可用工具: host_info, read_file, run_command, write_file
 - 工作目录: {{cwd}}
+- 隧道标识: {{tunnelId}}
+- 协议说明: {{guideUrl}}
 `;
 
 function getConfigPath() {

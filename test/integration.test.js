@@ -1,13 +1,16 @@
 'use strict';
 
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
-const http = require('http');
+const zlib = require('zlib');
 
 const { createRelayServer } = require('../relay/src/server');
 const { startAgent } = require('../agent/src/cli');
+const { FRAME_TYPE, decodeFrame, encodeFrame } = require('../relay/src/frame');
 const WebSocket = require('../relay/node_modules/ws');
 
 function httpRequest(url, { method = 'GET', headers = {}, body = null } = {}) {
@@ -24,18 +27,39 @@ function httpRequest(url, { method = 'GET', headers = {}, body = null } = {}) {
       });
     });
     req.on('error', reject);
-    if (body) req.write(body);
+    if (body !== null) req.write(body);
     req.end();
   });
 }
 
+function mcpCall(url, token, rpcBody, extraHeaders = {}) {
+  const payload = typeof rpcBody === 'string' ? rpcBody : JSON.stringify(rpcBody);
+  return httpRequest(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...extraHeaders,
+    },
+    body: payload,
+  });
+}
+
 async function run() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-agent-bridge-test-'));
+  const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'cab-host-a-'));
+  const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'cab-host-b-'));
+  const tmpDirC = fs.mkdtempSync(path.join(os.tmpdir(), 'cab-host-c-'));
+
   const relay = createRelayServer({
     port: 0,
     host: '127.0.0.1',
     registerKey: 'test-register-secret',
     heartbeatMs: 5000,
+    maxTunnels: 2,
+    maxInFlightPerTunnel: 2,
+    maxMcpBodyBytes: 64 * 1024,
+    maxBodyBytes: 1024 * 1024,
+    allowedOrigins: 'https://allowed.example',
     silent: true,
   });
 
@@ -43,114 +67,411 @@ async function run() {
   const baseUrl = `http://127.0.0.1:${port}`;
   const wsBase = `ws://127.0.0.1:${port}`;
 
+  let agentA;
+  let agentB;
+
   try {
-    // 1. Health check before agent connects
+    // 1. Frame codec parity between relay/ and agent/
+    const relayFrameSrc = fs.readFileSync(path.resolve(__dirname, '../relay/src/frame.js'), 'utf8');
+    const agentFrameSrc = fs.readFileSync(path.resolve(__dirname, '../agent/src/frame.js'), 'utf8');
+    assert.strictEqual(relayFrameSrc, agentFrameSrc, 'relay/src/frame.js and agent/src/frame.js must stay identical');
+    const sample = crypto.randomBytes(123);
+    const decoded = decodeFrame(encodeFrame(FRAME_TYPE.HTTP_BODY, 42, sample));
+    assert.strictEqual(decoded.frameType, FRAME_TYPE.HTTP_BODY);
+    assert.strictEqual(decoded.streamId, 42);
+    assert.deepStrictEqual(decoded.payload, sample);
+    console.log('[PASS] 1. Binary frame codec parity and round-trip');
+
+    // 2. Health check initial state
     let res = await httpRequest(`${baseUrl}/health`);
     assert.strictEqual(res.status, 200);
-    assert.deepStrictEqual(JSON.parse(res.body.toString()), { ok: true, activeTunnels: 0 });
-    console.log('[PASS] 1. /health initial state');
+    assert.deepStrictEqual(JSON.parse(res.body.toString()), {
+      ok: true,
+      protocolVersion: 2,
+      activeTunnels: 0,
+      maxTunnels: 2,
+    });
+    console.log('[PASS] 2. /health initial state (protocol v2)');
 
-    // 2. Reject invalid register key
+    // 3. Reject invalid REGISTER_KEY
     const badAgent = startAgent({
       relay: baseUrl,
       key: 'wrong-key',
-      cwd: tmpDir,
+      cwd: tmpDirA,
       silent: true,
     });
-    let rejected = false;
-    try {
-      await badAgent.ready;
-    } catch {
-      rejected = true;
-    }
-    assert.strictEqual(rejected, true, 'Agent with wrong register key should be rejected');
-    console.log('[PASS] 2. Wrong REGISTER_KEY rejected');
+    await assert.rejects(() => badAgent.ready, 'Wrong REGISTER_KEY should fail');
+    console.log('[PASS] 3. Wrong REGISTER_KEY rejected');
 
-    // 3. Connect real agent and receive temporary token + ready-to-copy prompt
-    const agent = startAgent({
-      relay: baseUrl,
-      key: 'test-register-secret',
-      cwd: tmpDir,
-      silent: true,
-    });
-    const { token, prompt } = await agent.ready;
-    assert.ok(token && token.startsWith('rt_'), 'Should receive rt_ temporary token');
-    assert.ok(prompt.includes(token) && prompt.includes(baseUrl), 'Prompt should include endpoint and token');
+    // 4. Register two hosts and enforce MAX_TUNNELS = 2
+    agentA = startAgent({ relay: baseUrl, key: 'test-register-secret', cwd: tmpDirA, silent: true });
+    agentB = startAgent({ relay: baseUrl, key: 'test-register-secret', cwd: tmpDirB, silent: true });
+    const infoA = await agentA.ready;
+    const infoB = await agentB.ready;
 
-    res = await httpRequest(`${baseUrl}/health`);
-    assert.strictEqual(JSON.parse(res.body.toString()).activeTunnels, 1);
-    console.log('[PASS] 3. Agent registered, temporary token & prompt generated');
+    assert.match(infoA.token, /^rt_[a-f0-9]{8}_[a-f0-9]{32}$/);
+    assert.match(infoB.token, /^rt_[a-f0-9]{8}_[a-f0-9]{32}$/);
+    assert.notStrictEqual(infoA.tunnelId, infoB.tunnelId);
+    assert.ok(infoA.prompt.includes(infoA.mcpUrl));
+    assert.ok(infoA.prompt.includes(infoA.token));
 
-    // 4. GET /guide returns self-describing caller instructions
-    res = await httpRequest(`${baseUrl}/guide?token=${encodeURIComponent(token)}`);
-    assert.strictEqual(res.status, 200);
-    const guideText = res.body.toString('utf8');
-    assert.ok(guideText.includes('/exec') && guideText.includes(token));
-    console.log('[PASS] 4. GET /guide zero-config caller instructions');
+    const agentC = startAgent({ relay: baseUrl, key: 'test-register-secret', cwd: tmpDirC, silent: true });
+    await assert.rejects(() => agentC.ready, 'Third tunnel should be rejected when MAX_TUNNELS=2');
+    console.log('[PASS] 4. Multi-host registration, token format & MAX_TUNNELS quota');
 
-    // 5. Reject unauthorized caller request
-    res = await httpRequest(`${baseUrl}/exec`, {
+    // 5. Unauthorized request returns 401 with WWW-Authenticate
+    res = await httpRequest(`${baseUrl}/mcp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer invalid_token' },
-      body: JSON.stringify({ cmd: 'echo nope' }),
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
     });
     assert.strictEqual(res.status, 401);
-    console.log('[PASS] 5. Invalid caller token rejected (401)');
+    assert.ok(String(res.headers['www-authenticate'] || '').includes('Bearer'));
+    console.log('[PASS] 5. Missing/invalid token rejected with 401 + WWW-Authenticate');
 
-    // 6. GET /info
-    res = await httpRequest(`${baseUrl}/info`, {
-      headers: { Authorization: `Bearer ${token}` },
+    // 6. Origin allowlist enforcement
+    res = await httpRequest(`${baseUrl}/health`, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    assert.strictEqual(res.status, 403);
+    res = await httpRequest(`${baseUrl}/health`, {
+      headers: { Origin: 'https://allowed.example' },
     });
     assert.strictEqual(res.status, 200);
-    const info = JSON.parse(res.body.toString());
-    assert.strictEqual(info.ok, true);
-    assert.strictEqual(info.host.cwd, tmpDir);
-    console.log('[PASS] 6. GET /info');
+    assert.strictEqual(res.headers['access-control-allow-origin'], 'https://allowed.example');
+    console.log('[PASS] 6. Origin allowlist returns 403/200 as configured');
 
-    // 7. POST /exec
+    // 7. Multi-host isolation (plain /mcp, prefixed /t/<id>/mcp, mismatched prefix)
+    res = await mcpCall(infoA.mcpUrl, infoA.token, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'host_info', arguments: {} },
+    }, { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'host_info' });
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(JSON.parse(res.body.toString()).result.structuredContent.host.cwd, tmpDirA);
+
+    res = await mcpCall(`${baseUrl}/mcp`, infoB.token, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'host_info', arguments: {} },
+    }, { 'MCP-Protocol-Version': '2026-07-28' });
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(JSON.parse(res.body.toString()).result.structuredContent.host.cwd, tmpDirB);
+
+    res = await mcpCall(infoB.mcpUrl, infoA.token, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'ping',
+    });
+    assert.strictEqual(res.status, 401);
+    console.log('[PASS] 7. Multi-host MCP routing isolation and tunnelId prefix verification');
+
+    // 8. MCP 2026-07-28 stateless contract
+    res = await httpRequest(infoA.mcpUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${infoA.token}` },
+    });
+    assert.strictEqual(res.status, 405);
+    assert.strictEqual(res.headers.allow, 'POST');
+
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', id: 10, method: 'server/discover', params: {} },
+      { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'server/discover' }
+    );
+    assert.strictEqual(res.status, 200);
+    const discover = JSON.parse(res.body.toString()).result;
+    assert.strictEqual(discover.resultType, 'complete');
+    assert.ok(discover.supportedVersions.includes('2026-07-28'));
+    assert.ok(discover.supportedVersions.includes('2025-11-25'));
+    assert.strictEqual(typeof discover.ttlMs, 'number');
+    assert.strictEqual(discover.cacheScope, 'private');
+
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', id: 11, method: 'tools/list', params: {} },
+      { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list' }
+    );
+    const list2026 = JSON.parse(res.body.toString()).result;
+    assert.strictEqual(list2026.resultType, 'complete');
+    assert.strictEqual(list2026.cacheScope, 'private');
+    assert.deepStrictEqual(
+      list2026.tools.map((t) => t.name),
+      ['host_info', 'read_file', 'run_command', 'write_file']
+    );
+
+    // Header mismatch (-32020)
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'host_info', arguments: {} } },
+      { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Name': 'other_tool' }
+    );
+    assert.strictEqual(res.status, 400);
+    assert.strictEqual(JSON.parse(res.body.toString()).error.code, -32020);
+
+    // Unsupported protocol version (-32022)
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', id: 13, method: 'ping' },
+      { 'MCP-Protocol-Version': '2099-01-01' }
+    );
+    assert.strictEqual(res.status, 400);
+    assert.strictEqual(JSON.parse(res.body.toString()).error.code, -32022);
+
+    // Unknown method on 2026-07-28 returns 404 / -32601
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', id: 14, method: 'no/suchMethod', params: {} },
+      { 'MCP-Protocol-Version': '2026-07-28' }
+    );
+    assert.strictEqual(res.status, 404);
+    assert.strictEqual(JSON.parse(res.body.toString()).error.code, -32601);
+    console.log('[PASS] 8. MCP 2026-07-28 discover, tools/list, header checks & error codes');
+
+    // 9. MCP tools: write_file, read_file (pagination), run_command
+    const multiLine = Array.from({ length: 20 }, (_, i) => `line-${i + 1}`).join('\n') + '\n';
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      {
+        jsonrpc: '2.0',
+        id: 20,
+        method: 'tools/call',
+        params: { name: 'write_file', arguments: { path: 'notes/lines.txt', content: multiLine } },
+      },
+      { 'MCP-Protocol-Version': '2026-07-28' }
+    );
+    assert.strictEqual(JSON.parse(res.body.toString()).result.isError, false);
+
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      {
+        jsonrpc: '2.0',
+        id: 21,
+        method: 'tools/call',
+        params: {
+          name: 'read_file',
+          arguments: { path: 'notes/lines.txt', offsetLines: 5, maxLines: 3 },
+        },
+      },
+      { 'MCP-Protocol-Version': '2026-07-28' }
+    );
+    const readRes = JSON.parse(res.body.toString()).result.structuredContent;
+    assert.strictEqual(readRes.content, 'line-5\nline-6\nline-7\n');
+    assert.strictEqual(readRes.linesReturned, 3);
+    assert.strictEqual(readRes.truncated, true);
+
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      {
+        jsonrpc: '2.0',
+        id: 22,
+        method: 'tools/call',
+        params: { name: 'run_command', arguments: { cmd: 'echo MCP_RUN_OK' } },
+      },
+      { 'MCP-Protocol-Version': '2026-07-28' }
+    );
+    const runRes = JSON.parse(res.body.toString()).result;
+    assert.strictEqual(runRes.isError, false);
+    assert.ok(runRes.structuredContent.stdout.includes('MCP_RUN_OK'));
+    console.log('[PASS] 9. MCP write_file, paginated read_file & run_command');
+
+    // 10. MCP 2025-11-25 legacy Streamable HTTP flow + non-zero exit code isError
+    res = await mcpCall(infoA.mcpUrl, infoA.token, {
+      jsonrpc: '2.0',
+      id: 30,
+      method: 'initialize',
+      params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+    });
+    assert.strictEqual(res.status, 200);
+    const initRes = JSON.parse(res.body.toString()).result;
+    assert.strictEqual(initRes.protocolVersion, '2025-11-25');
+    assert.strictEqual(initRes.resultType, undefined);
+
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { 'MCP-Protocol-Version': '2025-11-25' }
+    );
+    assert.strictEqual(res.status, 202);
+
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', id: 31, method: 'tools/list', params: {} },
+      { 'MCP-Protocol-Version': '2025-11-25' }
+    );
+    assert.strictEqual(JSON.parse(res.body.toString()).result.resultType, undefined);
+
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', id: 32, method: 'tools/call', params: { name: 'run_command', arguments: { cmd: 'echo boom >&2; exit 7' } } },
+      { 'MCP-Protocol-Version': '2025-11-25' }
+    );
+    assert.strictEqual(res.status, 200);
+    const failTool = JSON.parse(res.body.toString()).result;
+    assert.strictEqual(failTool.isError, true);
+    assert.strictEqual(failTool.structuredContent.exitCode, 7);
+    assert.ok(failTool.structuredContent.stderr.includes('boom'));
+    console.log('[PASS] 10. MCP 2025-11-25 legacy flow and tool-level isError semantics');
+
+    // 11. Agent-side command output truncation (head + tail preserved)
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      {
+        jsonrpc: '2.0',
+        id: 40,
+        method: 'tools/call',
+        params: {
+          name: 'run_command',
+          arguments: {
+            cmd: `node -e "process.stdout.write('START_MARK\\n' + 'x'.repeat(200000) + '\\nEND_MARK\\n')"`,
+            maxOutputBytes: 4096,
+          },
+        },
+      },
+      { 'MCP-Protocol-Version': '2026-07-28' }
+    );
+    const trunc = JSON.parse(res.body.toString()).result.structuredContent;
+    assert.strictEqual(trunc.truncated, true);
+    assert.ok(trunc.stdoutBytes > 200000);
+    assert.ok(trunc.stdout.length < 5000);
+    assert.ok(trunc.stdout.includes('START_MARK') && trunc.stdout.includes('END_MARK'));
+    console.log('[PASS] 11. Host-side output truncation preserves head and tail');
+
+    // 12. End-to-end gzip compression passthrough
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', id: 41, method: 'tools/list', params: {} },
+      { 'MCP-Protocol-Version': '2026-07-28', 'Accept-Encoding': 'gzip' }
+    );
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.headers['content-encoding'], 'gzip');
+    const unzipped = JSON.parse(zlib.gunzipSync(res.body).toString('utf8'));
+    assert.strictEqual(unzipped.result.tools.length, 4);
+    console.log('[PASS] 12. End-to-end gzip compression passthrough');
+
+    // 13. Multi-chunk binary streaming PUT /file & GET /file + binary detection in MCP read_file
+    const binaryPayload = Buffer.concat([Buffer.from([0x00, 0x01, 0x02, 0x03]), crypto.randomBytes(256 * 1024)]);
+    res = await httpRequest(`${baseUrl}/file?path=bin/blob.dat`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${infoA.token}` },
+      body: binaryPayload,
+    });
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(JSON.parse(res.body.toString()).bytesWritten, binaryPayload.length);
+
+    res = await httpRequest(`${baseUrl}/file?path=bin/blob.dat`, {
+      headers: { Authorization: `Bearer ${infoA.token}` },
+    });
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(res.body, binaryPayload);
+
+    res = await mcpCall(
+      infoA.mcpUrl,
+      infoA.token,
+      { jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'read_file', arguments: { path: 'bin/blob.dat' } } },
+      { 'MCP-Protocol-Version': '2026-07-28' }
+    );
+    const binCheck = JSON.parse(res.body.toString()).result;
+    assert.strictEqual(binCheck.isError, true);
+    assert.strictEqual(binCheck.structuredContent.code, 'EBINARY');
+    console.log('[PASS] 13. Multi-chunk binary streaming /file round-trip & read_file binary guard');
+
+    // 14. Legacy REST /guide, /info, /exec compatibility
+    res = await httpRequest(`${baseUrl}/guide?token=${encodeURIComponent(infoA.token)}`);
+    assert.strictEqual(res.status, 200);
+    assert.ok(res.body.toString('utf8').includes('/mcp'));
+
+    res = await httpRequest(`${baseUrl}/info`, { headers: { Authorization: `Bearer ${infoA.token}` } });
+    assert.strictEqual(JSON.parse(res.body.toString()).host.cwd, tmpDirA);
+
     res = await httpRequest(`${baseUrl}/exec`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ cmd: 'echo RELAY_EXEC_OK' }),
+      headers: { Authorization: `Bearer ${infoA.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cmd: 'echo REST_COMPAT_OK' }),
     });
-    assert.strictEqual(res.status, 200);
-    const execData = JSON.parse(res.body.toString());
-    assert.strictEqual(execData.exitCode, 0);
-    assert.ok(execData.stdout.includes('RELAY_EXEC_OK'));
-    console.log('[PASS] 7. POST /exec');
+    assert.ok(JSON.parse(res.body.toString()).stdout.includes('REST_COMPAT_OK'));
+    console.log('[PASS] 14. Legacy REST /guide, /info & /exec compatibility');
 
-    // 8. PUT /file & GET /file round-trip
-    const payload = Buffer.from('hello ChatAgentBridge file content\n第二行测试\n', 'utf8');
-    res = await httpRequest(`${baseUrl}/file?path=sub/demo.txt`, {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${token}` },
-      body: payload,
+    // 15. Tighter MAX_MCP_BODY_BYTES (64 KiB in test relay) returns 413
+    const oversized = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 50,
+      method: 'tools/call',
+      params: { name: 'write_file', arguments: { path: 'big.txt', content: 'a'.repeat(80 * 1024) } },
     });
-    assert.strictEqual(res.status, 200);
-    assert.strictEqual(JSON.parse(res.body.toString()).bytesWritten, payload.length);
+    res = await mcpCall(infoA.mcpUrl, infoA.token, oversized);
+    assert.strictEqual(res.status, 413);
+    console.log('[PASS] 15. MAX_MCP_BODY_BYTES enforced (413)');
 
-    res = await httpRequest(`${baseUrl}/file?path=sub/demo.txt`, {
-      headers: { Authorization: `Bearer ${token}` },
+    // 16. MAX_IN_FLIGHT_PER_TUNNEL = 2 returns 429 and client abort frees slots
+    const slowBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 60,
+      method: 'tools/call',
+      params: { name: 'run_command', arguments: { cmd: 'sleep 5' } },
     });
-    assert.strictEqual(res.status, 200);
-    assert.deepStrictEqual(res.body, payload);
-    console.log('[PASS] 8. PUT /file & GET /file');
+    const openAbortable = () =>
+      new Promise((resolve) => {
+        const req = http.request(
+          infoA.mcpUrl,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${infoA.token}`,
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(slowBody),
+            },
+          },
+          () => {}
+        );
+        req.on('error', () => {});
+        req.write(slowBody);
+        req.end(() => resolve(req));
+      });
 
-    // 9. Interactive WS /term
+    const slowReq1 = await openAbortable();
+    const slowReq2 = await openAbortable();
+    await new Promise((r) => setTimeout(r, 120));
+
+    res = await mcpCall(infoA.mcpUrl, infoA.token, { jsonrpc: '2.0', id: 61, method: 'ping' });
+    assert.strictEqual(res.status, 429);
+    assert.strictEqual(res.headers['retry-after'], '1');
+
+    slowReq1.destroy();
+    slowReq2.destroy();
+    await new Promise((r) => setTimeout(r, 250));
+    assert.strictEqual(agentA.getActiveStreamCount(), 0, 'Aborted streams should be cleaned up on agent');
+    console.log('[PASS] 16. MAX_IN_FLIGHT_PER_TUNNEL (429) & client abort propagation');
+
+    // 17. Interactive WS /term still works with prefixed path
     await new Promise((resolve, reject) => {
-      const ws = new WebSocket(`${wsBase}/term?token=${encodeURIComponent(token)}&cols=80&rows=24`);
+      const ws = new WebSocket(
+        `${wsBase}/t/${infoA.tunnelId}/term?token=${encodeURIComponent(infoA.token)}&cols=80&rows=24`
+      );
       let output = '';
       const timer = setTimeout(() => {
         ws.close();
-        reject(new Error(`WS /term timed out. Output so far: ${JSON.stringify(output)}`));
+        reject(new Error(`WS /term timed out: ${JSON.stringify(output)}`));
       }, 8000);
-
-      ws.on('open', () => {
-        ws.send('echo PTY_INTERACTIVE_OK\n');
-      });
+      ws.on('open', () => ws.send('echo PTY_V2_OK\n'));
       ws.on('message', (data) => {
         output += data.toString('utf8');
-        if (output.includes('PTY_INTERACTIVE_OK')) {
+        if (output.includes('PTY_V2_OK')) {
           clearTimeout(timer);
           ws.send('exit\n');
           ws.close();
@@ -162,27 +483,30 @@ async function run() {
         reject(err);
       });
     });
-    console.log('[PASS] 9. WS /term interactive terminal');
+    console.log('[PASS] 17. Interactive WS /term compatibility');
 
-    // 10. Stopping agent destroys tunnel & invalidates token immediately
-    await agent.stop();
+    // 18. Disconnecting Host A invalidates only Host A; Host B stays alive
+    await agentA.stop();
     await new Promise((r) => setTimeout(r, 150));
 
     res = await httpRequest(`${baseUrl}/health`);
-    assert.strictEqual(JSON.parse(res.body.toString()).activeTunnels, 0);
+    assert.strictEqual(JSON.parse(res.body.toString()).activeTunnels, 1);
 
-    res = await httpRequest(`${baseUrl}/exec`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ cmd: 'echo should_fail' }),
-    });
+    res = await mcpCall(infoA.mcpUrl, infoA.token, { jsonrpc: '2.0', id: 70, method: 'ping' });
     assert.strictEqual(res.status, 401);
-    console.log('[PASS] 10. Agent disconnect destroys tunnel & invalidates token');
 
-    console.log('\nAll 10 integration tests passed!');
+    res = await mcpCall(infoB.mcpUrl, infoB.token, { jsonrpc: '2.0', id: 71, method: 'ping' });
+    assert.strictEqual(res.status, 200);
+    console.log('[PASS] 18. Isolated disconnect cleanup across multiple hosts');
+
+    console.log('\nAll 18 integration tests passed!');
   } finally {
+    if (agentA) await agentA.stop();
+    if (agentB) await agentB.stop();
     await relay.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDirA, { recursive: true, force: true });
+    fs.rmSync(tmpDirB, { recursive: true, force: true });
+    fs.rmSync(tmpDirC, { recursive: true, force: true });
   }
 }
 
