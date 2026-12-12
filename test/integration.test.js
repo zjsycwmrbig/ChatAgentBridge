@@ -114,6 +114,9 @@ async function run() {
     assert.notStrictEqual(infoA.tunnelId, infoB.tunnelId);
     assert.ok(infoA.prompt.includes(infoA.mcpUrl));
     assert.ok(infoA.prompt.includes(infoA.token));
+    assert.ok(infoA.prompt.includes('这是我们的项目目录：'));
+    assert.ok(infoA.prompt.includes(tmpDirA));
+    assert.ok(infoA.prompt.includes('host_info'));
 
     const agentC = startAgent({ relay: baseUrl, key: 'test-register-secret', cwd: tmpDirC, silent: true });
     await assert.rejects(() => agentC.ready, 'Third tunnel should be rejected when MAX_TUNNELS=2');

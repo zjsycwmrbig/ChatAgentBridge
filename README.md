@@ -34,6 +34,8 @@ ChatAgentBridge/
 ├── client/                    # 可选的交互式终端 CLI 与脚本示例
 ├── scripts/
 │   └── install-relay.sh       # Ubuntu / Debian systemd 一键部署脚本
+├── userscripts/
+│   └── gemini-auto-allow.user.js  # Gemini 确认横幅自动允许用户脚本
 ├── install.sh                 # 本地 chat-agent 一键安装脚本
 └── test/
     └── integration.test.js    # 多机、MCP 双代协议、流式传输与限流集成测试
@@ -89,6 +91,30 @@ chat-agent config                          # 查看非敏感配置
 ```
 
 提示词模板可用变量：`{{relay}}`、`{{mcpUrl}}`、`{{tunnelId}}`、`{{token}}`、`{{authHeader}}`、`{{mcpConfigJson}}`、`{{cwd}}`、`{{hostname}}`、`{{platform}}`、`{{guideUrl}}`。
+
+## Gemini 自动允许用户脚本（可选）
+
+项目附带 [Gemini Auto-Allow Banner](userscripts/gemini-auto-allow.user.js)，用于在 Gemini 页面出现“允許 / 允许 / Allow”确认横幅时自动点击。该脚本与 `chat-agent` 隧道彼此独立，只在你访问 `https://gemini.google.com/*` 时运行。
+
+### 安装
+
+1. 在浏览器中安装 Tampermonkey 或 Violentmonkey 用户脚本管理器。
+2. 确认扩展已启用，然后打开仓库中的 [gemini-auto-allow.user.js](userscripts/gemini-auto-allow.user.js)，或直接打开原始脚本地址：
+
+   ```text
+   https://raw.githubusercontent.com/zjsycwmrbig/ChatAgentBridge/main/userscripts/gemini-auto-allow.user.js
+   ```
+
+3. 用户脚本管理器识别脚本后，点击“安装”。
+4. 打开或刷新 `https://gemini.google.com/`。页面右下方出现“自动允许: 开 / 关”按钮即表示脚本已运行。
+
+### 使用与安全设置
+
+- 点击右下角浮标可启用或停用自动允许。
+- 打开用户脚本管理器的菜单，可切换“潜在风险卡片”、立即扫描当前页面。
+- 脚本默认会将潜在风险横幅也自动允许。如果不希望这样，请在菜单中把“潜在风险卡片”切换为“跳过”。
+- `allowedTitles` 可限制只处理指定标题；`blockedPatterns` 可添加正则表达式拦截危险操作。修改后需在用户脚本管理器中保存并刷新 Gemini 页面。
+- 自动允许会替你做确认决定，请只在了解当前 Gemini 任务风险时使用，并定期检查脚本是否仍符合你的安全要求。
 
 ## 安装与配置公网中转站
 
