@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         Gemini Auto-Allow Banner
 // @namespace    https://gemini.google.com/
-// @version      1.0.0
-// @description  自动点击 Gemini 页面确认横幅（gem-banner-container）中的“允許 / 允许 / Allow”按钮，支持开关与规则过滤。
+// @version      1.1.0
+// @description  自动点击 Gemini 页面确认横幅（gem-banner-container）中的“允許 / 允许 / Allow”按钮，支持多标签页同步、后台微任务即时触发、Worker 心跳兜底、单页暂停与规则过滤。
 // @match        https://gemini.google.com/*
 // @run-at       document-idle
 // @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_addValueChangeListener
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // ==/UserScript==
@@ -19,14 +20,22 @@
     enabled: 'gemini_auto_allow_enabled',
     allowUnsafe: 'gemini_auto_allow_unsafe',
   };
+  const SESSION_KEYS = {
+    tabPaused: 'gemini_auto_allow_tab_paused',
+  };
+  const SYNC_CHANNEL_NAME = 'gemini-auto-allow-sync-v1';
 
   const CONFIG = {
-    // 按钮变为可用后延迟点击的毫秒数，留出事件绑定和短暂缓冲时间
+    // 前台标签页按钮变为可用后的延迟点击毫秒数（后台标签页改走微任务立即尝试，绕开 timer 节流）
     delayMs: 300,
-    // DOM 变更触发扫描的节流间隔（毫秒）
+    // 前台标签页 DOM 变更触发扫描的节流间隔（毫秒）
     mutationThrottleMs: 150,
     // 兜底定时扫描间隔（毫秒）
     scanIntervalMs: 1500,
+    // 优先使用 Web Worker 驱动心跳，减轻 Chromium 后台标签页 timer 节流；遇 CSP 限制自动降级
+    useWorkerHeartbeat: true,
+    // 后台标签页是否仍强制要求 getBoundingClientRect() 宽高 > 0（false 可避免未排版帧误跳过）
+    requireRectInBackground: false,
     // 单个按钮最多尝试点击次数（防止异常情况下死循环）
     maxAttemptsPerButton: 3,
     // 同一按钮再次重试的最小冷却时间（毫秒）
@@ -56,7 +65,7 @@
     onlyWhenTabVisible: false,
     // 是否在页面右下角显示快捷开关按钮
     showFloatingToggle: true,
-    // 是否输出详细调试日志
+    // 是否输出详细调试日志（开启后会记录后台跳过原因）
     debug: false,
   };
 
@@ -64,10 +73,16 @@
   const ALLOW_TEXT_SET = new Set(CONFIG.allowTexts.map((text) => normalizeText(text).toLowerCase()));
   const ALLOWED_TITLE_SET = new Set(CONFIG.allowedTitles.map((text) => normalizeText(text).toLowerCase()));
   const UNSAFE_MARKERS_LOWER = CONFIG.unsafeMarkers.map((text) => text.toLowerCase());
+  const scheduleMicrotask =
+    typeof queueMicrotask === 'function'
+      ? queueMicrotask
+      : (cb) => Promise.resolve().then(cb);
 
   const state = {
     enabled: loadSetting(STORAGE_KEYS.enabled, true),
     allowUnsafe: loadSetting(STORAGE_KEYS.allowUnsafe, true),
+    tabPaused: loadSessionFlag(SESSION_KEYS.tabPaused, false),
+    heartbeatMode: 'interval',
     approvedCount: 0,
     skippedCount: 0,
   };
@@ -75,8 +90,14 @@
   let buttonRecords = new WeakMap();
   let skippedBanners = new WeakMap();
   const pendingTimers = new Map();
+  let pendingMicrotaskButtons = new WeakSet();
   let menuCommandIds = [];
   let scanTimer = null;
+  let scanMicrotaskQueued = false;
+  let fallbackIntervalId = null;
+  let heartbeatWorker = null;
+  let heartbeatWorkerUrl = null;
+  let syncChannel = null;
   let badgeEl = null;
 
   function log(...args) {
@@ -93,6 +114,14 @@
     return String(text || '').replace(/\s+/g, ' ').trim();
   }
 
+  function isTabHidden() {
+    return document.visibilityState !== 'visible';
+  }
+
+  function isEffectivelyEnabled() {
+    return state.enabled && !state.tabPaused;
+  }
+
   function loadSetting(key, fallback) {
     try {
       if (typeof GM_getValue === 'function') {
@@ -106,14 +135,39 @@
   }
 
   function saveSetting(key, value) {
+    const boolVal = Boolean(value);
     try {
       if (typeof GM_setValue === 'function') {
-        GM_setValue(key, Boolean(value));
+        GM_setValue(key, boolVal);
       } else {
-        window.localStorage.setItem(key, String(Boolean(value)));
+        window.localStorage.setItem(key, String(boolVal));
       }
     } catch {
       // 忽略受限环境下的存储异常
+    }
+    try {
+      if (syncChannel) {
+        syncChannel.postMessage({ key, value: boolVal });
+      }
+    } catch {
+      // 忽略跨标签页广播异常
+    }
+  }
+
+  function loadSessionFlag(key, fallback) {
+    try {
+      const raw = window.sessionStorage.getItem(key);
+      return raw === null ? fallback : raw === 'true';
+    } catch {
+      return fallback;
+    }
+  }
+
+  function saveSessionFlag(key, value) {
+    try {
+      window.sessionStorage.setItem(key, String(Boolean(value)));
+    } catch {
+      // 忽略受限环境下的 sessionStorage 异常
     }
   }
 
@@ -141,18 +195,38 @@
     return true;
   }
 
-  function isElementVisible(el) {
-    if (!el || !el.isConnected) return false;
-    const style = window.getComputedStyle(el);
-    if (
-      style.display === 'none' ||
-      style.visibility === 'hidden' ||
-      style.pointerEvents === 'none'
-    ) {
-      return false;
+  function getVisibilityBlockReason(el) {
+    if (!el || !el.isConnected) return 'disconnected';
+    if (typeof el.closest === 'function' && el.closest('[hidden], [inert]')) {
+      return 'hidden-attr';
     }
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
+
+    const selfStyle = window.getComputedStyle(el);
+    if (selfStyle && selfStyle.pointerEvents === 'none') {
+      return 'pointer-events-none';
+    }
+
+    let node = el;
+    while (node && node.nodeType === 1) {
+      const style = node === el ? selfStyle : window.getComputedStyle(node);
+      if (
+        style &&
+        (style.display === 'none' ||
+          style.visibility === 'hidden' ||
+          style.visibility === 'collapse')
+      ) {
+        return 'hidden-style';
+      }
+      node = node.parentElement;
+    }
+
+    if (!isTabHidden() || CONFIG.requireRectInBackground) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return 'rect-zero';
+      }
+    }
+    return null;
   }
 
   function findAllowButton(banner) {
@@ -227,56 +301,83 @@
     log(`已跳过 [${info.title || '无标题'}]：${reason}`);
   }
 
-  function clearPendingTimers() {
+  function clearPendingClicks() {
     for (const timerId of pendingTimers.values()) {
       window.clearTimeout(timerId);
     }
     pendingTimers.clear();
+    pendingMicrotaskButtons = new WeakSet();
   }
 
-  function scheduleClick(banner, button) {
-    if (pendingTimers.has(button)) return;
-
+  function canRetryButton(button) {
     const now = Date.now();
     const record = buttonRecords.get(button) || { attempts: 0, lastClickAt: 0 };
     if (record.attempts >= CONFIG.maxAttemptsPerButton) {
       debugLog('已达到最大点击次数上限，跳过按钮');
-      return;
+      return false;
     }
     if (now - record.lastClickAt < CONFIG.retryCooldownMs) {
+      debugLog('按钮处于重试冷却期内，跳过');
+      return false;
+    }
+    return true;
+  }
+
+  function attemptClick(banner, button) {
+    if (!isEffectivelyEnabled()) return;
+    if (CONFIG.onlyWhenTabVisible && isTabHidden()) return;
+    if (!isButtonEnabled(button)) {
+      debugLog('跳过点击：按钮不可用');
+      return;
+    }
+    const visReason = getVisibilityBlockReason(button);
+    if (visReason) {
+      debugLog(`跳过点击：可见性检查未通过 (${visReason})`);
+      return;
+    }
+
+    const info = getBannerInfo(banner);
+    const decision = evaluateBanner(info);
+    if (!decision.ok) {
+      recordSkip(banner, info, decision.reason);
+      return;
+    }
+
+    if (!canRetryButton(button)) return;
+    const current = buttonRecords.get(button) || { attempts: 0, lastClickAt: 0 };
+    current.attempts += 1;
+    current.lastClickAt = Date.now();
+    buttonRecords.set(button, current);
+
+    const labelEl = button.querySelector('.mdc-button__label') || button;
+    const label = normalizeText(labelEl.textContent);
+    const modeTag = isTabHidden() ? '后台' : '前台';
+    button.click();
+
+    if (current.attempts === 1) {
+      state.approvedCount += 1;
+      updateBadge();
+    }
+    log(`已自动点击 "${label}" [${info.title || '无标题'}]（${modeTag}，第 ${current.attempts} 次）`);
+  }
+
+  function scheduleClick(banner, button) {
+    if (pendingTimers.has(button) || pendingMicrotaskButtons.has(button)) return;
+    if (!canRetryButton(button)) return;
+
+    // 后台标签页直接经微任务尝试，避免 setTimeout 被浏览器重度节流
+    if (isTabHidden()) {
+      pendingMicrotaskButtons.add(button);
+      scheduleMicrotask(() => {
+        pendingMicrotaskButtons.delete(button);
+        attemptClick(banner, button);
+      });
       return;
     }
 
     const timerId = window.setTimeout(() => {
       pendingTimers.delete(button);
-
-      if (!state.enabled) return;
-      if (CONFIG.onlyWhenTabVisible && document.visibilityState !== 'visible') return;
-      if (!isButtonEnabled(button) || !isElementVisible(button)) return;
-
-      const info = getBannerInfo(banner);
-      const decision = evaluateBanner(info);
-      if (!decision.ok) {
-        recordSkip(banner, info, decision.reason);
-        return;
-      }
-
-      const current = buttonRecords.get(button) || { attempts: 0, lastClickAt: 0 };
-      if (current.attempts >= CONFIG.maxAttemptsPerButton) return;
-
-      current.attempts += 1;
-      current.lastClickAt = Date.now();
-      buttonRecords.set(button, current);
-
-      const labelEl = button.querySelector('.mdc-button__label') || button;
-      const label = normalizeText(labelEl.textContent);
-      button.click();
-
-      if (current.attempts === 1) {
-        state.approvedCount += 1;
-        updateBadge();
-      }
-      log(`已自动点击 "${label}" [${info.title || '无标题'}]（第 ${current.attempts} 次）`);
+      attemptClick(banner, button);
     }, CONFIG.delayMs);
 
     pendingTimers.set(button, timerId);
@@ -287,14 +388,22 @@
     if (CONFIG.showFloatingToggle) {
       ensureBadge();
     }
-    if (!state.enabled) return;
-    if (CONFIG.onlyWhenTabVisible && document.visibilityState !== 'visible') return;
+    if (!isEffectivelyEnabled()) return;
+    if (CONFIG.onlyWhenTabVisible && isTabHidden()) return;
 
     const banners = document.querySelectorAll('section.gem-banner-container');
     for (const banner of banners) {
       const button = findAllowButton(banner);
       if (!button) continue;
-      if (!isButtonEnabled(button) || !isElementVisible(button)) continue;
+      if (!isButtonEnabled(button)) {
+        debugLog('扫描跳过：按钮不可用');
+        continue;
+      }
+      const visReason = getVisibilityBlockReason(button);
+      if (visReason) {
+        debugLog(`扫描跳过：可见性检查未通过 (${visReason})`);
+        continue;
+      }
 
       const info = getBannerInfo(banner);
       const decision = evaluateBanner(info);
@@ -307,9 +416,85 @@
     }
   }
 
-  function scheduleScan() {
-    if (scanTimer !== null) return;
+  function scheduleScan(immediate = false) {
+    if (immediate || isTabHidden()) {
+      if (scanTimer !== null) {
+        window.clearTimeout(scanTimer);
+        scanTimer = null;
+      }
+      if (scanMicrotaskQueued) return;
+      scanMicrotaskQueued = true;
+      scheduleMicrotask(() => {
+        scanMicrotaskQueued = false;
+        scan();
+      });
+      return;
+    }
+
+    if (scanTimer !== null || scanMicrotaskQueued) return;
     scanTimer = window.setTimeout(scan, CONFIG.mutationThrottleMs);
+  }
+
+  function stopHeartbeat() {
+    if (heartbeatWorker) {
+      try {
+        heartbeatWorker.terminate();
+      } catch {}
+      heartbeatWorker = null;
+    }
+    if (heartbeatWorkerUrl) {
+      try {
+        URL.revokeObjectURL(heartbeatWorkerUrl);
+      } catch {}
+      heartbeatWorkerUrl = null;
+    }
+    if (fallbackIntervalId !== null) {
+      window.clearInterval(fallbackIntervalId);
+      fallbackIntervalId = null;
+    }
+  }
+
+  function startIntervalHeartbeat(reason) {
+    stopHeartbeat();
+    state.heartbeatMode = 'interval';
+    fallbackIntervalId = window.setInterval(scan, CONFIG.scanIntervalMs);
+    if (reason) {
+      debugLog(`心跳已降级为 setInterval: ${reason}`);
+    }
+    updateBadge();
+  }
+
+  function startHeartbeat() {
+    if (
+      !CONFIG.useWorkerHeartbeat ||
+      typeof Worker !== 'function' ||
+      typeof Blob !== 'function' ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      startIntervalHeartbeat('环境不支持 Blob Worker');
+      return;
+    }
+
+    stopHeartbeat();
+    try {
+      const code = `setInterval(function () { postMessage(0); }, ${Math.max(250, Number(CONFIG.scanIntervalMs) || 1500)});`;
+      const blob = new Blob([code], { type: 'text/javascript' });
+      heartbeatWorkerUrl = URL.createObjectURL(blob);
+      const worker = new Worker(heartbeatWorkerUrl);
+      worker.onmessage = () => {
+        scan();
+      };
+      worker.onerror = (err) => {
+        startIntervalHeartbeat(err && err.message ? err.message : 'Worker 运行异常');
+      };
+      heartbeatWorker = worker;
+      state.heartbeatMode = 'worker';
+      updateBadge();
+      debugLog('已启用 Web Worker 后台心跳');
+    } catch (err) {
+      startIntervalHeartbeat(err && err.message ? err.message : 'CSP 阻止 Worker');
+    }
   }
 
   // 仅使用 DOM API 构建浮标，避免触发 Gemini 的 Trusted Types CSP 限制
@@ -353,8 +538,12 @@
     btn.addEventListener('mouseleave', () => {
       btn.style.opacity = '0.78';
     });
-    btn.addEventListener('click', () => {
-      toggleEnabled();
+    btn.addEventListener('click', (event) => {
+      if (event.altKey) {
+        toggleTabPaused();
+      } else {
+        toggleEnabled();
+      }
     });
 
     document.body.appendChild(btn);
@@ -364,17 +553,26 @@
 
   function updateBadge() {
     if (!badgeEl) return;
-    const statusText = state.enabled ? '自动允许: 开' : '自动允许: 关';
+    let statusText = '自动允许: 关';
+    let bgColor = 'rgba(60, 64, 67, 0.88)';
+    if (state.enabled && state.tabPaused) {
+      statusText = '自动允许: 本页暂停';
+      bgColor = 'rgba(176, 96, 0, 0.92)';
+    } else if (state.enabled) {
+      statusText = '自动允许: 开';
+      bgColor = 'rgba(11, 87, 208, 0.92)';
+    }
     const countSuffix = state.approvedCount > 0 ? ` (${state.approvedCount})` : '';
     badgeEl.textContent = `${statusText}${countSuffix}`;
-    badgeEl.setAttribute('aria-pressed', String(state.enabled));
-    badgeEl.style.backgroundColor = state.enabled
-      ? 'rgba(11, 87, 208, 0.92)'
-      : 'rgba(60, 64, 67, 0.88)';
+    badgeEl.setAttribute('aria-pressed', String(isEffectivelyEnabled()));
+    badgeEl.style.backgroundColor = bgColor;
     badgeEl.title = [
-      '点击切换 Gemini 自动允许状态',
+      '点击切换全局自动允许；Alt+点击仅暂停/恢复当前标签页',
+      `全局状态：${state.enabled ? '开' : '关'}（跨标签页同步）`,
+      `当前标签页：${state.tabPaused ? '已暂停' : '运行中'}`,
       `潜在风险卡片自动允许：${state.allowUnsafe ? '开' : '关'}`,
-      `本次会话已允许：${state.approvedCount}，已跳过：${state.skippedCount}`,
+      `后台心跳：${state.heartbeatMode}`,
+      `本页已允许：${state.approvedCount}，已跳过：${state.skippedCount}`,
     ].join('\n');
   }
 
@@ -383,30 +581,98 @@
     state.skippedCount = 0;
   }
 
-  function toggleEnabled() {
-    state.enabled = !state.enabled;
-    saveSetting(STORAGE_KEYS.enabled, state.enabled);
+  function applyEnabledState(nextValue, sourceLabel) {
+    const normalized = Boolean(nextValue);
+    if (state.enabled === normalized) return;
+    state.enabled = normalized;
     if (!state.enabled) {
-      clearPendingTimers();
+      clearPendingClicks();
     } else {
       buttonRecords = new WeakMap();
-      scheduleScan();
+      if (!state.tabPaused) {
+        scheduleScan(true);
+      }
     }
     updateBadge();
     registerMenus();
-    log(`状态已切换为：${state.enabled ? '开启' : '关闭'}`);
+    log(`全局状态已${sourceLabel}为：${state.enabled ? '开启' : '关闭'}`);
   }
 
-  function toggleAllowUnsafe() {
-    state.allowUnsafe = !state.allowUnsafe;
-    saveSetting(STORAGE_KEYS.allowUnsafe, state.allowUnsafe);
+  function applyAllowUnsafeState(nextValue, sourceLabel) {
+    const normalized = Boolean(nextValue);
+    if (state.allowUnsafe === normalized) return;
+    state.allowUnsafe = normalized;
     resetSkipCache();
     updateBadge();
     registerMenus();
-    if (state.enabled) {
-      scheduleScan();
+    if (isEffectivelyEnabled()) {
+      scheduleScan(true);
     }
-    log(`潜在风险提示卡片自动允许：${state.allowUnsafe ? '开启' : '关闭'}`);
+    log(`潜在风险提示卡片自动允许已${sourceLabel}为：${state.allowUnsafe ? '开启' : '关闭'}`);
+  }
+
+  function toggleEnabled() {
+    const next = !state.enabled;
+    saveSetting(STORAGE_KEYS.enabled, next);
+    applyEnabledState(next, '切换');
+  }
+
+  function toggleTabPaused() {
+    state.tabPaused = !state.tabPaused;
+    saveSessionFlag(SESSION_KEYS.tabPaused, state.tabPaused);
+    if (state.tabPaused) {
+      clearPendingClicks();
+    } else if (state.enabled) {
+      buttonRecords = new WeakMap();
+      scheduleScan(true);
+    }
+    updateBadge();
+    registerMenus();
+    log(`当前标签页已${state.tabPaused ? '暂停' : '恢复'}自动允许`);
+  }
+
+  function toggleAllowUnsafe() {
+    const next = !state.allowUnsafe;
+    saveSetting(STORAGE_KEYS.allowUnsafe, next);
+    applyAllowUnsafeState(next, '切换');
+  }
+
+  function setupCrossTabSync() {
+    if (typeof GM_addValueChangeListener === 'function') {
+      try {
+        GM_addValueChangeListener(STORAGE_KEYS.enabled, (_name, _oldVal, newVal, remote) => {
+          if (remote !== false) applyEnabledState(newVal, '同步');
+        });
+        GM_addValueChangeListener(STORAGE_KEYS.allowUnsafe, (_name, _oldVal, newVal, remote) => {
+          if (remote !== false) applyAllowUnsafeState(newVal, '同步');
+        });
+      } catch {
+        // 忽略管理器实现差异，交由 BroadcastChannel / storage 兜底
+      }
+    }
+
+    if (typeof BroadcastChannel === 'function') {
+      try {
+        syncChannel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+        syncChannel.onmessage = (event) => {
+          const data = event && event.data;
+          if (!data || typeof data.key !== 'string') return;
+          if (data.key === STORAGE_KEYS.enabled) applyEnabledState(data.value, '同步');
+          else if (data.key === STORAGE_KEYS.allowUnsafe) applyAllowUnsafeState(data.value, '同步');
+        };
+      } catch {
+        syncChannel = null;
+      }
+    }
+
+    window.addEventListener('storage', (event) => {
+      if (!event || typeof event.key !== 'string' || event.newValue === null) return;
+      if (event.key === STORAGE_KEYS.enabled) {
+        applyEnabledState(event.newValue === 'true', '同步');
+      } else if (event.key === STORAGE_KEYS.allowUnsafe) {
+        applyAllowUnsafeState(event.newValue === 'true', '同步');
+      }
+    });
   }
 
   function registerMenus() {
@@ -426,8 +692,14 @@
 
     menuCommandIds.push(
       GM_registerMenuCommand(
-        `自动允许：${state.enabled ? '已开启（点击关闭）' : '已关闭（点击开启）'}`,
+        `全局自动允许：${state.enabled ? '已开启（点击关闭）' : '已关闭（点击开启）'}`,
         toggleEnabled
+      )
+    );
+    menuCommandIds.push(
+      GM_registerMenuCommand(
+        `当前标签页：${state.tabPaused ? '已暂停（点击恢复本页）' : '运行中（点击暂停本页）'}`,
+        toggleTabPaused
       )
     );
     menuCommandIds.push(
@@ -436,20 +708,25 @@
         toggleAllowUnsafe
       )
     );
-    menuCommandIds.push(GM_registerMenuCommand('立即扫描当前页面', scan));
+    menuCommandIds.push(GM_registerMenuCommand('立即扫描当前页面', () => scan()));
+  }
+
+  function isIgnoredMutation(mutation) {
+    return Boolean(badgeEl && (mutation.target === badgeEl || badgeEl.contains(mutation.target)));
   }
 
   function init() {
     registerMenus();
+    setupCrossTabSync();
     if (CONFIG.showFloatingToggle) {
       ensureBadge();
     }
 
     const observer = new MutationObserver((mutations) => {
-      if (!state.enabled) return;
+      if (!isEffectivelyEnabled()) return;
       for (const mutation of mutations) {
-        if (badgeEl && mutation.target === badgeEl) continue;
-        scheduleScan();
+        if (isIgnoredMutation(mutation)) continue;
+        scheduleScan(false);
         return;
       }
     });
@@ -460,19 +737,37 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['disabled', 'aria-disabled', 'class'],
+        attributeFilter: ['disabled', 'aria-disabled', 'class', 'hidden', 'inert', 'style'],
       });
     }
 
-    window.setInterval(scan, CONFIG.scanIntervalMs);
+    startHeartbeat();
+
+    const triggerImmediateWakeScan = () => {
+      if (isEffectivelyEnabled()) {
+        scheduleScan(true);
+      }
+    };
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        scheduleScan();
+      if (!isTabHidden()) triggerImmediateWakeScan();
+    });
+    window.addEventListener('focus', triggerImmediateWakeScan);
+    window.addEventListener('pageshow', (event) => {
+      if (event && event.persisted) startHeartbeat();
+      triggerImmediateWakeScan();
+    });
+    window.addEventListener('pagehide', stopHeartbeat);
+    window.addEventListener('beforeunload', () => {
+      stopHeartbeat();
+      if (syncChannel) {
+        try {
+          syncChannel.close();
+        } catch {}
       }
     });
 
-    scheduleScan();
-    log('已启动');
+    scheduleScan(true);
+    log(`已启动（心跳模式：${state.heartbeatMode}）`);
   }
 
   init();

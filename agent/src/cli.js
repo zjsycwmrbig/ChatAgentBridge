@@ -91,12 +91,72 @@ function buildMcpClientConfig(mcpUrl, token) {
   );
 }
 
+function collectRepoSummary(cwd, options = {}) {
+  const maxFiles = Number.isInteger(options.maxFiles) && options.maxFiles > 0 ? options.maxFiles : 80;
+  const timeout = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 1500;
+  const runGit = (args) => {
+    const res = spawnSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    if (res.error || res.status !== 0) return null;
+    return res.stdout;
+  };
+
+  try {
+    const inside = runGit(['rev-parse', '--is-inside-work-tree']);
+    if (inside && inside.trim() === 'true') {
+      const branch = (runGit(['rev-parse', '--abbrev-ref', 'HEAD']) || 'HEAD').trim();
+      const statusRaw = runGit(['status', '--porcelain']) || '';
+      let modified = 0;
+      let untracked = 0;
+      for (const line of statusRaw.split(/\r?\n/)) {
+        if (!line) continue;
+        if (line.startsWith('??')) untracked += 1;
+        else modified += 1;
+      }
+      const filesRaw = runGit(['ls-files', '-co', '--exclude-standard']) || '';
+      const files = filesRaw.split(/\r?\n/).filter(Boolean);
+      const shown = files.slice(0, maxFiles);
+      const lines = [
+        `仓库快照（分支: ${branch}，已变更: ${modified}，未追踪: ${untracked}，共 ${files.length} 个文件）：`,
+        ...shown,
+      ];
+      if (files.length > maxFiles) {
+        lines.push(`... 及另外 ${files.length - maxFiles} 个文件`);
+      }
+      return lines.join('\n');
+    }
+
+    const entries = fs
+      .readdirSync(cwd, { withFileTypes: true })
+      .filter((entry) => entry.name !== '.git' && entry.name !== 'node_modules')
+      .map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
+      .sort();
+    if (entries.length === 0) return '';
+    const shown = entries.slice(0, maxFiles);
+    const lines = [`目录顶层快照（共 ${entries.length} 项）：`, ...shown];
+    if (entries.length > maxFiles) {
+      lines.push(`... 及另外 ${entries.length - maxFiles} 项`);
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
+
 function buildAgentPrompt(httpBase, token, context = {}, template = DEFAULT_PROMPT_TEMPLATE) {
   const tunnelId = context.tunnelId || '';
   const mcpUrl = tunnelId ? `${httpBase}/t/${tunnelId}/mcp` : `${httpBase}/mcp`;
+  const fileBaseUrl = tunnelId ? `${httpBase}/t/${tunnelId}/file` : `${httpBase}/file`;
+  const rawSummary = typeof context.repoSummary === 'string' ? context.repoSummary.trim() : '';
   const values = {
     relay: httpBase,
     mcpUrl,
+    fileBaseUrl,
     tunnelId,
     token,
     authHeader: `Authorization: Bearer ${token}`,
@@ -105,10 +165,13 @@ function buildAgentPrompt(httpBase, token, context = {}, template = DEFAULT_PROM
     hostname: context.hostname || os.hostname(),
     platform: context.platform || `${process.platform}-${process.arch}`,
     guideUrl: `${httpBase}/guide?token=${token}`,
+    repoSummary: rawSummary ? `\n${rawSummary}\n` : '',
   };
-  return String(template).replace(/{{\s*([a-zA-Z0-9_]+)\s*}}/g, (match, key) => {
-    return Object.prototype.hasOwnProperty.call(values, key) ? values[key] : match;
-  });
+  return String(template)
+    .replace(/{{\s*([a-zA-Z0-9_]+)\s*}}/g, (match, key) => {
+      return Object.prototype.hasOwnProperty.call(values, key) ? values[key] : match;
+    })
+    .replace(/\n{3,}$/g, '\n');
 }
 
 const MAX_OSC52_BYTES = 74994;
@@ -552,6 +615,7 @@ function startAgent(options = {}) {
             cwd: baseCwd,
             hostname: os.hostname(),
             platform: `${process.platform}-${process.arch}`,
+            repoSummary: collectRepoSummary(baseCwd),
           },
           promptTemplate
         );
@@ -690,7 +754,7 @@ function printUsage() {
   chat-agent prompt reset           恢复默认提示词
 
 可用变量:
-  {{relay}} {{mcpUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}}
+  {{relay}} {{mcpUrl}} {{fileBaseUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}} {{repoSummary}}
 
 其他:
   chat-agent config                 查看非敏感配置
@@ -804,7 +868,7 @@ function runPromptCommand(positionals) {
     console.log(`提示词来源: ${promptInfo.source === 'custom' ? '自定义' : '默认模板'}`);
     console.log(`提示词文件: ${promptInfo.path}`);
     console.log(
-      '可用变量: {{relay}} {{mcpUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}}'
+      '可用变量: {{relay}} {{mcpUrl}} {{fileBaseUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}} {{repoSummary}}'
     );
     return;
   }
@@ -1018,6 +1082,7 @@ module.exports = {
   buildAgentPrompt,
   buildMcpClientConfig,
   buildOsc52Sequence,
+  collectRepoSummary,
   copyTextToClipboard,
   copyToClipboard,
   isSshSession,

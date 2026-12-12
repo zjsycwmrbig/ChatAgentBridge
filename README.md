@@ -92,7 +92,7 @@ chat-agent prompt [show|edit|set|reset]    # 自定义提示词模板
 chat-agent config                          # 查看非敏感配置
 ```
 
-提示词模板可用变量：`{{relay}}`、`{{mcpUrl}}`、`{{tunnelId}}`、`{{token}}`、`{{authHeader}}`、`{{mcpConfigJson}}`、`{{cwd}}`、`{{hostname}}`、`{{platform}}`、`{{guideUrl}}`。
+默认提示词已内联精简工具签名、批处理/`gzip`/快照协作约定与当前仓库文件快照（`{{repoSummary}}`），减少首次连接的协议探测轮次。可用变量：`{{relay}}`、`{{mcpUrl}}`、`{{fileBaseUrl}}`、`{{tunnelId}}`、`{{token}}`、`{{authHeader}}`、`{{mcpConfigJson}}`、`{{cwd}}`、`{{hostname}}`、`{{platform}}`、`{{guideUrl}}`、`{{repoSummary}}`。
 
 ## Gemini 自动允许用户脚本（可选）
 
@@ -112,8 +112,9 @@ chat-agent config                          # 查看非敏感配置
 
 ### 使用与安全设置
 
-- 点击右下角浮标可启用或停用自动允许。
-- 打开用户脚本管理器的菜单，可切换“潜在风险卡片”、立即扫描当前页面。
+- 点击右下角浮标可全局启用或停用自动允许（通过 `GM_addValueChangeListener` / `BroadcastChannel` 跨标签页实时同步）；`Alt+点击` 浮标可在**仅当前标签页**暂停或恢复。
+- 后台标签页命中 DOM 变更时改走微任务立即尝试并放宽 `0×0` 几何尺寸拦截，同时优先启用 Web Worker 心跳兜底（遇 CSP 自动降级为 `setInterval`）。若要同时自动放行多个活动对话，请将对话分别放在**多个独立标签页**中运行，并在浏览器设置里将 `https://gemini.google.com` 加入“永不休眠 / 始终保持活跃”白名单。
+- 打开用户脚本管理器的菜单，可切换全局状态、暂停/恢复当前标签页、切换“潜在风险卡片”或立即扫描当前页面。
 - 脚本默认会将潜在风险横幅也自动允许。如果不希望这样，请在菜单中把“潜在风险卡片”切换为“跳过”。
 - `allowedTitles` 可限制只处理指定标题；`blockedPatterns` 可添加正则表达式拦截危险操作。修改后需在用户脚本管理器中保存并刷新 Gemini 页面。
 - 自动允许会替你做确认决定，请只在了解当前 Gemini 任务风险时使用，并定期检查脚本是否仍符合你的安全要求。

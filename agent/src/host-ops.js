@@ -340,6 +340,15 @@ function createHostOps({ baseCwd, createdAt, tunnelId, protocolVersion = 2 }) {
     const target = resolvePath(filePath);
     const dir = path.dirname(target);
     await fs.promises.mkdir(dir, { recursive: true });
+    let existingMode = null;
+    try {
+      const stat = await fs.promises.stat(target);
+      if (stat.isFile()) {
+        existingMode = stat.mode & 0o7777;
+      }
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
     const buf = Buffer.from(content, 'utf8');
     const tmpPath = path.join(
       dir,
@@ -347,6 +356,9 @@ function createHostOps({ baseCwd, createdAt, tunnelId, protocolVersion = 2 }) {
     );
     try {
       await fs.promises.writeFile(tmpPath, buf);
+      if (existingMode !== null) {
+        await fs.promises.chmod(tmpPath, existingMode);
+      }
       await fs.promises.rename(tmpPath, target);
     } catch (err) {
       await fs.promises.unlink(tmpPath).catch(() => {});
