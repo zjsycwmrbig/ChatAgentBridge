@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const DEFAULT_RELAY_URL = 'https://relay.example.com';
+const DEFAULT_RELAY_URL = '';
 const DEFAULT_PROMPT_TEMPLATE = `你好，这是我们的项目，请协助我处理这个目录中的任务。
 
 项目目录：{{cwd}}
@@ -86,11 +86,14 @@ function normalizeRelayUrl(value) {
   return withScheme;
 }
 
-function getConfiguredRelay() {
+function getConfiguredRelay(options = {}) {
   const config = loadConfig();
-  return normalizeRelayUrl(
-    process.env.CHAT_AGENT_RELAY || process.env.RELAY_URL || config.relay || DEFAULT_RELAY_URL
-  );
+  const raw = process.env.CHAT_AGENT_RELAY || process.env.RELAY_URL || config.relay || '';
+  if (!String(raw).trim()) {
+    if (options.allowEmpty) return '';
+    throw new Error('尚未配置中转节点。请先执行: chat-agent relay <URL>');
+  }
+  return normalizeRelayUrl(raw);
 }
 
 function getConfiguredKey() {

@@ -36,6 +36,12 @@ echo "安装完成: $(command -v chat-agent)"
 echo "直接运行: chat-agent"
 echo "查看配置: chat-agent config"
 
+if chat-agent config | grep -q "中转节点: 未配置"; then
+  echo
+  echo "尚未配置中转节点。请执行:"
+  echo "  chat-agent relay https://relay.example.com"
+fi
+
 if ! chat-agent key | grep -q "已保存"; then
   echo
   echo "尚未配置注册密钥。请在中转站执行:"

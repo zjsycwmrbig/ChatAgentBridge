@@ -45,7 +45,7 @@ ChatAgentBridge/
 
 - Node.js >= 18
 - npm
-- 本地剪贴板工具（可选）：macOS `pbcopy` / Linux `wl-copy`、`xclip` 或 `xsel` / Windows `clip`
+- 本地剪贴板工具（可选）：macOS `pbcopy` / Linux `wl-copy`、`xclip` 或 `xsel` / Windows `clip`（WSL 支持 `clip.exe`）；SSH 会话默认通过终端 OSC 52 发送（支持 `tmux` / `screen`，或通过 `CHAT_AGENT_CLIPBOARD_CMD` 指定自定义命令）
 
 ## 一键安装本地 `chat-agent`
 
@@ -55,9 +55,10 @@ cd ChatAgentBridge
 ./install.sh
 ```
 
-首次连接时保存中转站注册密钥（存储在 `~/.config/chat-agent-bridge/config.json`，权限 `0600`）：
+首次连接时配置中转站地址并保存注册密钥（存储在 `~/.config/chat-agent-bridge/config.json`，权限 `0600`）：
 
 ```bash
+chat-agent relay https://relay.example.com
 printf '%s' '<REGISTER_KEY>' | chat-agent key set
 ```
 
@@ -83,8 +84,9 @@ chat-agent
 
 ```bash
 chat-agent --cwd /path/to/project          # 临时指定工作目录
+chat-agent --clipboard <auto|osc52|local>  # 指定剪贴板模式（SSH 下 auto 优先 OSC 52）
 chat-agent --no-copy                       # 关闭启动时自动复制
-chat-agent relay [URL|reset]               # 查看、切换或重置中转节点
+chat-agent relay [URL|reset]               # 查看、切换或清除已保存的中转节点
 chat-agent key                             # 查看是否已保存注册密钥
 chat-agent prompt [show|edit|set|reset]    # 自定义提示词模板
 chat-agent config                          # 查看非敏感配置

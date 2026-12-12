@@ -9,7 +9,6 @@ const { spawn, spawnSync } = require('child_process');
 const WebSocket = require('ws');
 const {
   DEFAULT_PROMPT_TEMPLATE,
-  DEFAULT_RELAY_URL,
   getConfigPath,
   getConfiguredKey,
   getConfiguredRelay,
@@ -112,29 +111,172 @@ function buildAgentPrompt(httpBase, token, context = {}, template = DEFAULT_PROM
   });
 }
 
-function copyToClipboard(text) {
+const MAX_OSC52_BYTES = 74994;
+const SCREEN_DCS_CHUNK_SIZE = 768;
+const VALID_CLIPBOARD_MODES = new Set(['auto', 'osc52', 'local']);
+
+function normalizeClipboardMode(value) {
+  const normalized = String(value || 'auto').trim().toLowerCase();
+  if (!VALID_CLIPBOARD_MODES.has(normalized)) {
+    throw new Error(`无效的剪贴板模式 "${value}"，可选值: auto, osc52, local`);
+  }
+  return normalized;
+}
+
+function isSshSession(env = process.env) {
+  return Boolean(env.SSH_TTY || env.SSH_CONNECTION || env.SSH_CLIENT);
+}
+
+function isWslSession(env = process.env, platform = process.platform, release = os.release()) {
+  return (
+    platform === 'linux' &&
+    Boolean(env.WSL_DISTRO_NAME || env.WSL_INTEROP || /microsoft/i.test(String(release)))
+  );
+}
+
+function buildOsc52Sequence(text, env = process.env) {
+  const buf = Buffer.from(String(text), 'utf8');
+  if (buf.length > MAX_OSC52_BYTES) return null;
+  const osc = `\x1b]52;c;${buf.toString('base64')}\x07`;
+  if (env.TMUX) {
+    return `\x1bPtmux;${osc.replace(/\x1b/g, '\x1b\x1b')}\x1b\\`;
+  }
+  if (env.STY) {
+    const chunks = [];
+    for (let i = 0; i < osc.length; i += SCREEN_DCS_CHUNK_SIZE) {
+      chunks.push(`\x1bP${osc.slice(i, i + SCREEN_DCS_CHUNK_SIZE)}\x1b\\`);
+    }
+    return chunks.join('');
+  }
+  return osc;
+}
+
+function runClipboardCommand(command, args, text, options = {}) {
+  const spawnSyncFn = options.spawnSyncFn || spawnSync;
+  const result = spawnSyncFn(command, args, {
+    input: text,
+    encoding: 'utf8',
+    stdio: ['pipe', 'ignore', 'ignore'],
+    timeout: 5000,
+    shell: Boolean(options.shell),
+  });
+  return Boolean(!result.error && result.status === 0);
+}
+
+function copyViaCustomCommand(text, options = {}) {
+  const env = options.env || process.env;
+  const customCmd = String(env.CHAT_AGENT_CLIPBOARD_CMD || '').trim();
+  if (!customCmd) return null;
+  if (runClipboardCommand(customCmd, [], text, { shell: true, spawnSyncFn: options.spawnSyncFn })) {
+    return { tool: 'custom', verified: true };
+  }
+  return null;
+}
+
+function copyViaLocalClipboard(text, options = {}) {
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const release = options.release ?? os.release();
   let candidates;
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     candidates = [{ command: 'pbcopy', args: [] }];
-  } else if (process.platform === 'win32') {
+  } else if (platform === 'win32') {
     candidates = [{ command: 'clip', args: [] }];
   } else {
-    candidates = [
-      { command: 'wl-copy', args: [] },
-      { command: 'xclip', args: ['-selection', 'clipboard'] },
-      { command: 'xsel', args: ['--clipboard', '--input'] },
-    ];
+    candidates = [];
+    if (env.WAYLAND_DISPLAY) {
+      candidates.push({ command: 'wl-copy', args: [] });
+    }
+    if (env.DISPLAY) {
+      candidates.push(
+        { command: 'xclip', args: ['-selection', 'clipboard'] },
+        { command: 'xsel', args: ['--clipboard', '--input'] }
+      );
+    }
+    if (isWslSession(env, platform, release)) {
+      candidates.push({ command: 'clip.exe', args: [] });
+    }
   }
 
   for (const candidate of candidates) {
-    const result = spawnSync(candidate.command, candidate.args, {
-      input: text,
-      encoding: 'utf8',
-      timeout: 5000,
-    });
-    if (!result.error && result.status === 0) return candidate.command;
+    if (runClipboardCommand(candidate.command, candidate.args, text, { spawnSyncFn: options.spawnSyncFn })) {
+      return { tool: candidate.command, verified: true };
+    }
   }
   return null;
+}
+
+function copyViaOsc52(text, options = {}) {
+  const env = options.env || process.env;
+  const stream = options.stream === undefined ? process.stdout : options.stream;
+  const writeSyncFn = options.writeSyncFn || fs.writeSync;
+  if (!stream || !stream.isTTY) return null;
+
+  if (env.TMUX) {
+    if (runClipboardCommand('tmux', ['load-buffer', '-w', '-'], text, { spawnSyncFn: options.spawnSyncFn })) {
+      return { tool: 'tmux-osc52', verified: false };
+    }
+  }
+
+  const seq = buildOsc52Sequence(text, env);
+  if (!seq) return null;
+  try {
+    if (typeof stream.fd === 'number') {
+      writeSyncFn(stream.fd, seq, 'utf8');
+    } else if (typeof stream.write === 'function') {
+      stream.write(seq);
+    } else {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const tool = env.TMUX ? 'osc52-tmux' : env.STY ? 'osc52-screen' : 'osc52';
+  return { tool, verified: false };
+}
+
+function copyTextToClipboard(text, options = {}) {
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const mode = normalizeClipboardMode(options.mode ?? env.CHAT_AGENT_CLIPBOARD);
+
+  if (mode !== 'osc52') {
+    const custom = copyViaCustomCommand(text, options);
+    if (custom) return custom;
+  }
+  if (mode === 'osc52') {
+    return copyViaOsc52(text, options);
+  }
+  if (mode === 'local') {
+    return copyViaLocalClipboard(text, options);
+  }
+
+  if (isSshSession(env)) {
+    const osc = copyViaOsc52(text, options);
+    if (osc) return osc;
+    if (platform !== 'darwin' && (env.WAYLAND_DISPLAY || env.DISPLAY)) {
+      return copyViaLocalClipboard(text, options);
+    }
+    return null;
+  }
+
+  return copyViaLocalClipboard(text, options) || copyViaOsc52(text, options);
+}
+
+function copyToClipboard(text, options = {}) {
+  const result = copyTextToClipboard(text, options);
+  return result ? result.tool : null;
+}
+
+function formatClipboardStatus(clipboardResult, autoCopy) {
+  if (!autoCopy) return '自动复制已关闭';
+  if (!clipboardResult) return '自动复制失败';
+  if (typeof clipboardResult === 'string') return `已复制 (${clipboardResult})`;
+  if (clipboardResult.verified === false) {
+    return `已发送 (${clipboardResult.tool}，需终端支持剪贴板写入)`;
+  }
+  return `已复制 (${clipboardResult.tool})`;
 }
 
 function supportsColor() {
@@ -159,11 +301,7 @@ function printStatusPanel({
 }) {
   const width = 66;
   const line = '─'.repeat(width);
-  const clipboardStatus = autoCopy
-    ? clipboardTool
-      ? `已复制 (${clipboardTool})`
-      : '自动复制失败'
-    : '自动复制已关闭';
+  const clipboardStatus = formatClipboardStatus(clipboardTool, autoCopy);
 
   console.log('');
   console.log(ansi(`╭${line}╮`, '36'));
@@ -322,7 +460,10 @@ function startAgent(options = {}) {
     options.relay ||
     process.env.CHAT_AGENT_RELAY ||
     process.env.RELAY_URL ||
-    DEFAULT_RELAY_URL;
+    '';
+  if (!String(relayUrl).trim()) {
+    throw new Error('Relay URL is required. Pass options.relay or set CHAT_AGENT_RELAY.');
+  }
   const registerKey =
     options.key ??
     process.env.CHAT_AGENT_REGISTER_KEY ??
@@ -535,7 +676,7 @@ function printUsage() {
 中转节点:
   chat-agent relay                  查看当前节点
   chat-agent relay <URL>            切换并保存中转节点
-  chat-agent relay reset            恢复预设节点 ${DEFAULT_RELAY_URL}
+  chat-agent relay reset            清除已保存的中转节点
 
 注册密钥（仅首次或更换中转节点时需要）:
   chat-agent key                    查看是否已保存
@@ -554,7 +695,13 @@ function printUsage() {
 其他:
   chat-agent config                 查看非敏感配置
   chat-agent --cwd <目录>           指定共享工作目录
+  chat-agent --clipboard <模式>     剪贴板模式: auto（默认）/ osc52 / local
   chat-agent --no-copy              不自动复制接入提示词
+
+环境变量:
+  CHAT_AGENT_RELAY                  覆盖中转节点地址
+  CHAT_AGENT_CLIPBOARD              剪贴板模式（auto / osc52 / local）
+  CHAT_AGENT_CLIPBOARD_CMD          自定义剪贴板写入命令（从 stdin 读取）
   chat-agent --help                 显示帮助
 
 每次启动后，中转站都会自动生成新的 rt_<tunnelId>_<secret> 临时密钥，
@@ -574,16 +721,20 @@ async function checkRelayHealth(relayUrl) {
 
 async function runRelayCommand(positionals) {
   if (positionals.length === 1) {
-    const relay = getConfiguredRelay();
-    console.log(relay);
-    console.log(`预设节点: ${DEFAULT_RELAY_URL}`);
+    const relay = getConfiguredRelay({ allowEmpty: true });
+    if (relay) {
+      console.log(relay);
+    } else {
+      console.log('尚未配置中转节点。');
+      console.log('设置方式: chat-agent relay <URL>');
+    }
     return;
   }
 
   const requested = positionals.slice(1);
-  if (requested.length === 1 && requested[0] === 'reset') {
-    updateConfig({ relay: DEFAULT_RELAY_URL });
-    console.log(`已恢复预设中转节点: ${DEFAULT_RELAY_URL}`);
+  if (requested.length === 1 && (requested[0] === 'reset' || requested[0] === 'clear')) {
+    updateConfig({ relay: '' });
+    console.log('已清除已保存的中转节点。');
     return;
   }
 
@@ -718,10 +869,10 @@ if (require.main === module) {
   } else if (command === 'config') {
     try {
       const config = loadConfig();
+      const relay = getConfiguredRelay({ allowEmpty: true });
       console.log(`配置文件: ${getConfigPath()}`);
-      console.log(`中转节点: ${getConfiguredRelay()}`);
+      console.log(`中转节点: ${relay || '未配置'}`);
       console.log(`注册密钥: ${config.key ? '已保存' : '未保存'}`);
-      console.log(`预设节点: ${DEFAULT_RELAY_URL}`);
     } catch (err) {
       console.error(`[agent] ${err.message}`);
       process.exit(1);
@@ -730,12 +881,19 @@ if (require.main === module) {
     let relay;
     let key;
     let promptInfo;
+    let clipboardMode;
     try {
-      relay = args.relay ? normalizeRelayUrl(args.relay) : getConfiguredRelay();
+      relay = args.relay ? normalizeRelayUrl(args.relay) : getConfiguredRelay({ allowEmpty: true });
       key = args.key ?? getConfiguredKey();
       promptInfo = readPromptTemplate();
+      clipboardMode = normalizeClipboardMode(args.clipboard ?? process.env.CHAT_AGENT_CLIPBOARD);
     } catch (err) {
       console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    }
+    if (!relay) {
+      console.error('[agent] 尚未配置中转节点。');
+      console.error('请先执行: chat-agent relay <URL>');
       process.exit(1);
     }
     if (!key) {
@@ -771,7 +929,9 @@ if (require.main === module) {
           health = await checkRelayHealth(httpBase);
         } catch {}
 
-        const clipboardCommand = shouldCopy ? copyToClipboard(prompt) : null;
+        const clipboardResult = shouldCopy
+          ? copyTextToClipboard(prompt, { mode: clipboardMode })
+          : null;
         printStatusPanel({
           relay: httpBase,
           mcpUrl,
@@ -781,27 +941,31 @@ if (require.main === module) {
           health,
           promptSource:
             promptInfo.source === 'custom' ? `自定义 (${promptInfo.path})` : '默认模板',
-          clipboardTool: clipboardCommand,
+          clipboardTool: clipboardResult,
           autoCopy: shouldCopy,
         });
         console.log(prompt);
         console.log(ansi(`\n── 按 Ctrl+C 或 q 关闭隧道，临时密钥将立即失效 ${'─'.repeat(16)}`, '2'));
 
-        const copyPrompt = () => {
-          const tool = copyToClipboard(prompt);
-          if (tool) {
-            console.log(`\r\n${ansi('[agent] ✓ 接入提示词已复制到剪贴板', '32')} (${tool})`);
-          } else {
+        const logClipboardResult = (result, label) => {
+          if (!result) {
             console.log(`\r\n${ansi('[agent] 未能访问系统剪贴板', '31')}`);
+          } else if (result.verified === false) {
+            console.log(
+              `\r\n${ansi(`[agent] ✓ 已通过终端发送${label}`, '32')} (${result.tool}，需终端支持剪贴板写入)`
+            );
+          } else {
+            console.log(`\r\n${ansi(`[agent] ✓ ${label}已复制到剪贴板`, '32')} (${result.tool})`);
           }
         };
+        const copyPrompt = () => {
+          logClipboardResult(copyTextToClipboard(prompt, { mode: clipboardMode }), '接入提示词');
+        };
         const copyMcp = () => {
-          const tool = copyToClipboard(mcpConfigJson);
-          if (tool) {
-            console.log(`\r\n${ansi('[agent] ✓ MCP 客户端 JSON 配置已复制到剪贴板', '32')} (${tool})`);
-          } else {
-            console.log(`\r\n${ansi('[agent] 未能访问系统剪贴板', '31')}`);
-          }
+          logClipboardResult(
+            copyTextToClipboard(mcpConfigJson, { mode: clipboardMode }),
+            'MCP 客户端 JSON 配置'
+          );
         };
         const refreshStatus = () => {
           checkRelayHealth(httpBase)
@@ -823,10 +987,12 @@ if (require.main === module) {
           onRefresh: refreshStatus,
           onQuit: shutdown,
         });
-        if (shouldCopy && clipboardCommand) {
-          console.log(
-            ansi('[agent] 启动时已自动复制接入信息；按 c 重复制，按 m 复制 MCP JSON。', '2')
-          );
+        if (shouldCopy && clipboardResult) {
+          const copyNotice =
+            clipboardResult.verified === false
+              ? '[agent] 启动时已通过终端发送接入信息（若未写入本机剪贴板，请确认终端已启用 OSC 52）；按 c 重发，按 m 发送 MCP JSON。'
+              : '[agent] 启动时已自动复制接入信息；按 c 重复制，按 m 复制 MCP JSON。';
+          console.log(ansi(copyNotice, '2'));
         } else if (!shouldCopy) {
           console.log(ansi('[agent] 自动复制已关闭；按 c 复制提示词，按 m 复制 MCP JSON。', '2'));
         } else {
@@ -851,6 +1017,10 @@ module.exports = {
   startAgent,
   buildAgentPrompt,
   buildMcpClientConfig,
+  buildOsc52Sequence,
+  copyTextToClipboard,
   copyToClipboard,
+  isSshSession,
+  normalizeClipboardMode,
   parseArgs,
 };
