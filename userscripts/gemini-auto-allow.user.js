@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Auto-Allow & Spaces
 // @namespace    https://gemini.google.com/
-// @version      2.0.0
-// @description  Gemini 工作区侧边抽屉：支持按 Google 账号本地隔离的对话分区与无刷新重定位、多标签页活跃状态联动、后台/失焦渲染保活与确认横幅自动允许。
+// @version      2.1.0
+// @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区默认按最近触发排序并支持拖拽调序、新建对话自动进入任务模式与多标签页后台自动允许。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
 // @noframes
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.0.0';
+  const VERSION = '2.1.0';
   const LOG_PREFIX = '[Gemini Helper]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -27,6 +27,18 @@
   const PRESENCE_TTL_MS = 22000;
   const BATCH_OPEN_CONFIRM_THRESHOLD = 6;
 
+  const FONT_PRESETS = [
+    { key: 'sm', label: '小', scale: 0.9 },
+    { key: 'md', label: '标准', scale: 1 },
+    { key: 'lg', label: '大', scale: 1.14 },
+    { key: 'xl', label: '特大', scale: 1.28 },
+  ];
+
+  const DEFAULT_TASK_MODE_KEYWORDS = '任务模式, 任務模式, 任务, 任務, Task mode, Agent mode';
+  const TOOLS_TRIGGER_LABELS = new Set(['工具', 'tools', 'tool']);
+  const TASK_MODE_DENY_RE = /(临时|臨時|temporary|定时|定時|scheduled|删除|刪除|delete|deep\s*research|canvas|veo|imagen|music|video|guided\s*learning|引导式学习)/i;
+  const REMOVE_CHIP_RE = /(移除|取消|关闭|deselect|remove|clear|turn\s*off|exit)/i;
+
   // 沿用 1.x 自动允许存储键，平滑升级不丢设置
   const STORAGE_KEYS = {
     enabled: 'gemini_auto_allow_enabled',
@@ -35,6 +47,9 @@
     audioKeepAlive: 'gemini_auto_allow_audio_keep_alive',
     debug: 'gemini_auto_allow_debug',
     hoverOpen: 'gemini_helper_hover_open',
+    fontScale: 'gemini_helper_font_scale',
+    autoTaskMode: 'gemini_helper_auto_task_mode',
+    taskModeKeywords: 'gemini_helper_task_mode_keywords',
     handlePos: 'gemini_helper_handle_pos',
     spaces: 'gemini_ws_spaces_v1',
     visits: 'gemini_ws_visits_v1',
@@ -110,6 +125,9 @@
     down: 'M6 9l6 6 6-6',
     check: 'M20 6L9 17l-5-5',
     spark: 'M12 3l2.2 6.2L20.5 11l-6.3 1.8L12 19l-2.2-6.2L3.5 11l6.3-1.8z',
+    grip: 'M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01',
+    clock: 'M12 6v6l4 2M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z',
+    sortManual: 'M4 7h16M4 12h11M4 17h14',
   };
 
   const pageWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
@@ -301,6 +319,35 @@
     } catch {}
   }
 
+  function normalizeActiveTab(tab) {
+    return tab === 'enhance' || tab === 'auto' ? 'enhance' : 'spaces';
+  }
+
+  function getFontPreset(key) {
+    return FONT_PRESETS.find((p) => p.key === key) || FONT_PRESETS[1];
+  }
+
+  function loadFontScaleKey() {
+    return getFontPreset(loadRaw(STORAGE_KEYS.fontScale, 'md')).key;
+  }
+
+  function loadTaskModeKeywordsRaw() {
+    const raw = loadRaw(STORAGE_KEYS.taskModeKeywords, DEFAULT_TASK_MODE_KEYWORDS);
+    return typeof raw === 'string' && raw.trim() ? raw : DEFAULT_TASK_MODE_KEYWORDS;
+  }
+
+  function parseTaskModeKeywords(rawText) {
+    const srcText = typeof rawText === 'string' && rawText.trim() ? rawText : DEFAULT_TASK_MODE_KEYWORDS;
+    return srcText
+      .split(/[,，\n/|]+/)
+      .map((s) => normalizeText(s).toLowerCase())
+      .filter(Boolean);
+  }
+
+  function isNewChatRoute(pathname = window.location.pathname) {
+    return /^(\/u\/\d+)?\/app\/?$/.test(pathname || '');
+  }
+
   function loadHandlePos() {
     const raw = loadRaw(STORAGE_KEYS.handlePos, null);
     try {
@@ -435,8 +482,19 @@
     return { schemaVersion: 1, accounts: {} };
   }
 
+  function normalizeFolderSortMode(mode) {
+    return mode === 'manual' ? 'manual' : 'recent';
+  }
+
   function emptyAccount(label) {
-    return { label: label || '', folders: [], conversations: {}, tombstones: {} };
+    return {
+      label: label || '',
+      folders: [],
+      conversations: {},
+      tombstones: {},
+      folderSortMode: 'recent',
+      folderSortUpdatedAt: 0,
+    };
   }
 
   function normalizeStore(raw) {
@@ -524,11 +582,16 @@
       };
     }
 
+    const sa = Number(a.folderSortUpdatedAt) || 0;
+    const sb = Number(b.folderSortUpdatedAt) || 0;
+    const sortWinner = sb > sa ? b : sa > sb ? a : (b.folderSortMode ? b : a);
     return {
       label: b.label || a.label || '',
       folders,
       conversations,
       tombstones,
+      folderSortMode: normalizeFolderSortMode(sortWinner.folderSortMode),
+      folderSortUpdatedAt: Math.max(sa, sb),
     };
   }
 
@@ -565,17 +628,70 @@
     return true;
   }
 
-  function recordVisit(convKey) {
+  function getFolderTriggerKey(folderId) {
+    return `folder:${folderId}`;
+  }
+
+  function touchFolderTrigger(folderId, now = Date.now(), { broadcast = true, render = false } = {}) {
+    if (!folderId || !state.accountKey) return;
+    const visits = readVisitsStore();
+    const bucket = visits[state.accountKey] && typeof visits[state.accountKey] === 'object'
+      ? { ...visits[state.accountKey] }
+      : {};
+    const key = getFolderTriggerKey(folderId);
+    bucket[key] = Math.max(Number(bucket[key]) || 0, now);
+    visits[state.accountKey] = bucket;
+    saveRaw(STORAGE_KEYS.visits, visits, broadcast);
+    state.visits = bucket;
+    if (render && state.drawerOpen) renderUI();
+  }
+
+  function recordVisit(convKey, { broadcast = true, render = false } = {}) {
     if (!convKey || !state.accountKey) return;
     const visits = readVisitsStore();
     const bucket = visits[state.accountKey] && typeof visits[state.accountKey] === 'object'
       ? { ...visits[state.accountKey] }
       : {};
     const now = Date.now();
-    bucket[convKey] = now;
+    bucket[convKey] = Math.max(Number(bucket[convKey]) || 0, now);
+    const conv = state.accountData && state.accountData.conversations && state.accountData.conversations[convKey];
+    if (conv && conv.folderId) {
+      const fKey = getFolderTriggerKey(conv.folderId);
+      bucket[fKey] = Math.max(Number(bucket[fKey]) || 0, now);
+    }
     visits[state.accountKey] = bucket;
-    saveRaw(STORAGE_KEYS.visits, visits, false);
+    saveRaw(STORAGE_KEYS.visits, visits, broadcast);
     state.visits = bucket;
+    if (render && state.drawerOpen) renderUI();
+  }
+
+  function getFolderLastTriggeredAt(folder, allConvs, visitsMap = state.visits) {
+    if (!folder) return 0;
+    let latest = Number(visitsMap[getFolderTriggerKey(folder.id)]) || 0;
+    for (const c of allConvs) {
+      if (c.folderId === folder.id) {
+        const ts = Number(visitsMap[c.key]) || 0;
+        if (ts > latest) latest = ts;
+      }
+    }
+    return latest;
+  }
+
+  function getSortedFolders(acc = state.accountData, visitsMap = state.visits) {
+    const list = [...(acc.folders || [])];
+    if (normalizeFolderSortMode(acc.folderSortMode) === 'manual') {
+      return list.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    }
+    const convs = Object.values(acc.conversations || {});
+    const scores = new Map();
+    for (const f of list) {
+      scores.set(f.id, getFolderLastTriggeredAt(f, convs, visitsMap));
+    }
+    return list.sort((a, b) => {
+      const diff = (scores.get(b.id) || 0) - (scores.get(a.id) || 0);
+      if (diff !== 0) return diff;
+      return a.order - b.order || a.id.localeCompare(b.id);
+    });
   }
 
   function refreshAccountContext() {
@@ -608,6 +724,16 @@
     }
 
     const visits = readVisitsStore();
+    if (email && slotKey !== nextKey && visits[slotKey] && typeof visits[slotKey] === 'object') {
+      const mergedVisits = { ...(visits[nextKey] || {}) };
+      for (const [k, ts] of Object.entries(visits[slotKey])) {
+        const n = Number(ts) || 0;
+        if (n > (Number(mergedVisits[k]) || 0)) mergedVisits[k] = n;
+      }
+      visits[nextKey] = mergedVisits;
+      delete visits[slotKey];
+      saveRaw(STORAGE_KEYS.visits, visits, true);
+    }
     state.visits = visits[state.accountKey] || {};
     if (changed && domInitialized) {
       broadcastPresence(true);
@@ -624,10 +750,14 @@
     audioKeepAlive: loadBool(STORAGE_KEYS.audioKeepAlive, false),
     debug: loadBool(STORAGE_KEYS.debug, false),
     hoverOpen: loadBool(STORAGE_KEYS.hoverOpen, false),
+    fontScale: loadFontScaleKey(),
+    autoTaskMode: loadBool(STORAGE_KEYS.autoTaskMode, false),
+    taskModeKeywords: loadTaskModeKeywordsRaw(),
+    taskModeStatus: 'idle', // 'idle' | 'pending' | 'active' | 'not_found'
     handlePos: loadHandlePos(),
     tabPaused: loadSession(SESSION_KEYS.tabPaused, 'false') === 'true',
     drawerPinned: loadSession(SESSION_KEYS.pinnedDrawer, 'false') === 'true',
-    activeTab: loadSession(SESSION_KEYS.activeTab, 'spaces') === 'auto' ? 'auto' : 'spaces',
+    activeTab: normalizeActiveTab(loadSession(SESSION_KEYS.activeTab, 'spaces')),
     drawerOpen: false,
     darkTheme: true,
     visibilityPatched: false,
@@ -653,6 +783,7 @@
     confirmAction: null, // { id, label, expiresAt }
     pendingImport: null, // normalized account data waiting merge/replace choice
     dragConvKey: null,
+    dragFolderId: null,
     peerTabs: new Map(), // tabId -> { acctKey, convKey, autoActive, ts }
     toast: null,
     edgeFlash: null,
@@ -1320,6 +1451,7 @@
     dispatchClick(button, current.attempts);
     if (current.attempts === 1) {
       state.approvedCount += 1;
+      if (state.currentConv) recordVisit(state.currentConv.key, { broadcast: true, render: false });
       pushHistory('allow', info.title, `点击“${label}”`, hidden);
       triggerEdgeFlash(`已允许 · ${info.title || label}`);
     }
@@ -1393,6 +1525,335 @@
   }
 
   // ===== 7. 对话发现、分区操作与平滑重定位 =====
+
+  // ===== 7.5 新建对话自动进入任务模式 =====
+
+  let newChatEpisodeId = 0;
+  let taskModeDoneEpisode = -1;
+  let taskModeMenuTriedEpisode = -1;
+  let taskModeTimer = null;
+  let taskModeOverlayTimer = null;
+  let wasOnNewChatRoute = isNewChatRoute(window.location.pathname);
+
+  function clearTaskModeTimers() {
+    if (taskModeTimer !== null) {
+      window.clearTimeout(taskModeTimer);
+      taskModeTimer = null;
+    }
+    if (taskModeOverlayTimer !== null) {
+      window.clearTimeout(taskModeOverlayTimer);
+      taskModeOverlayTimer = null;
+    }
+  }
+
+  function isElementInsideHelper(node) {
+    if (!node) return false;
+    if (ui && ui.host && typeof ui.host.contains === 'function' && ui.host.contains(node)) return true;
+    return typeof node.closest === 'function' && Boolean(node.closest(`#${ROOT_ID}`));
+  }
+
+  function isElementInsideSidenav(node) {
+    if (!node || typeof node.closest !== 'function') return false;
+    return Boolean(node.closest('nav, bard-sidenav, side-navigation-v2, [data-test-id="side-navigation"]'));
+  }
+
+  function isElementInteractable(node) {
+    if (!node || !node.isConnected) return false;
+    if (isElementInsideHelper(node)) return false;
+    if (node.hidden || node.disabled) return false;
+    if (node.getAttribute && (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('aria-hidden') === 'true')) {
+      return false;
+    }
+    try {
+      const style = window.getComputedStyle(node);
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+    } catch {}
+    return true;
+  }
+
+  function findComposerRoot() {
+    const selectors = [
+      'input-area-v2',
+      'rich-textarea',
+      '[role="textbox"][contenteditable="true"]',
+      'textarea',
+    ];
+    for (const sel of selectors) {
+      const elNode = document.querySelector(sel);
+      if (!elNode || isElementInsideHelper(elNode) || isElementInsideSidenav(elNode)) continue;
+      if (typeof elNode.closest === 'function') {
+        const area = elNode.closest('input-area-v2, .input-area-container, fieldset, form, chat-window-content, main');
+        if (area && !isElementInsideHelper(area)) return area;
+      }
+      return elNode.parentElement || document.body;
+    }
+    return null;
+  }
+
+  function hasComposerDraftText(composerRoot) {
+    if (!composerRoot) return false;
+    const editor = composerRoot.querySelector('textarea, [role="textbox"][contenteditable="true"]');
+    if (!editor) return false;
+    const text = editor.tagName === 'TEXTAREA' ? editor.value : editor.textContent;
+    return normalizeText(text).length > 0;
+  }
+
+  function extractPrimaryLabel(node) {
+    if (!node) return '';
+    const aria = normalizeText(node.getAttribute ? node.getAttribute('aria-label') : '');
+    const titleSelectors = '.gds-label-l, .gds-body-m, .mat-mdc-menu-item-text, .mdc-button__label, [data-test-id*="label"], [data-test-id*="title"]';
+    const preferred = typeof node.querySelector === 'function' ? node.querySelector(titleSelectors) : null;
+    const rawText = preferred ? String(preferred.textContent || '') : String(node.innerText || node.textContent || '');
+    const firstLine = normalizeText(rawText.split(/\r?\n/).find((line) => normalizeText(line)) || '');
+    return firstLine || aria;
+  }
+
+  function matchTaskKeyword(text, keywords, { allowRemovePrefix = false } = {}) {
+    const clean = normalizeText(text).toLowerCase();
+    if (!clean || clean.length > 48) return '';
+    if (TASK_MODE_DENY_RE.test(clean)) return '';
+    for (const kw of keywords) {
+      if (clean === kw) return normalizeText(text);
+      if (allowRemovePrefix && REMOVE_CHIP_RE.test(clean) && clean.includes(kw)) {
+        return normalizeText(text);
+      }
+    }
+    return '';
+  }
+
+  function isControlSelected(node, keywords) {
+    if (!node || !node.getAttribute) return false;
+    if (node.getAttribute('aria-pressed') === 'true' || node.getAttribute('aria-checked') === 'true' || node.getAttribute('aria-selected') === 'true') {
+      return true;
+    }
+    const cls = String(node.className || '');
+    if (/\b(selected|is-selected|active|mdc-evolution-chip--selected)\b/i.test(cls)) return true;
+    const aria = normalizeText(node.getAttribute('aria-label') || '');
+    if (aria && matchTaskKeyword(aria, keywords, { allowRemovePrefix: true }) && REMOVE_CHIP_RE.test(aria)) {
+      return true;
+    }
+    const tag = String(node.tagName || '').toLowerCase();
+    if (tag.includes('deselect') || (typeof node.closest === 'function' && node.closest('toolbox-drawer-item-deselect-button'))) {
+      return true;
+    }
+    return false;
+  }
+
+  function findActiveTaskChip(composerRoot, keywords) {
+    if (!composerRoot) return null;
+    const candidates = composerRoot.querySelectorAll(
+      'button, [role="button"], [role="option"], [role="checkbox"], [role="switch"], toolbox-drawer-item-deselect-button'
+    );
+    for (const node of candidates) {
+      if (!isElementInteractable(node) || isElementInsideSidenav(node)) continue;
+      const label = extractPrimaryLabel(node);
+      const aria = normalizeText(node.getAttribute('aria-label') || '');
+      const matched =
+        matchTaskKeyword(label, keywords, { allowRemovePrefix: true }) ||
+        matchTaskKeyword(aria, keywords, { allowRemovePrefix: true });
+      if (matched && isControlSelected(node, keywords)) {
+        return { node, label: matched };
+      }
+    }
+    return null;
+  }
+
+  function findDirectTaskButton(composerRoot, keywords) {
+    if (!composerRoot) return null;
+    const candidates = composerRoot.querySelectorAll('button, [role="button"]');
+    for (const node of candidates) {
+      if (!isElementInteractable(node) || isElementInsideSidenav(node)) continue;
+      const label = extractPrimaryLabel(node);
+      const aria = normalizeText(node.getAttribute('aria-label') || '');
+      const matched = matchTaskKeyword(label, keywords) || matchTaskKeyword(aria, keywords);
+      if (matched) return { node, label: matched };
+    }
+    return null;
+  }
+
+  function findToolsDrawerButton(composerRoot) {
+    if (!composerRoot) return null;
+    const explicit = composerRoot.querySelector(
+      'toolbox-drawer button, [data-test-id="toolbox-drawer-button"], button[aria-label="工具"], button[aria-label="Tools"]'
+    );
+    if (explicit && isElementInteractable(explicit) && !isElementInsideSidenav(explicit)) {
+      return explicit;
+    }
+    for (const btn of composerRoot.querySelectorAll('button, [role="button"]')) {
+      if (!isElementInteractable(btn) || isElementInsideSidenav(btn)) continue;
+      const label = extractPrimaryLabel(btn).toLowerCase();
+      const aria = normalizeText(btn.getAttribute('aria-label') || '').toLowerCase();
+      if (TOOLS_TRIGGER_LABELS.has(label) || TOOLS_TRIGGER_LABELS.has(aria)) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function findTaskMenuItemInOverlay(keywords) {
+    const containers = Array.from(
+      document.querySelectorAll(
+        '.cdk-overlay-container, [role="menu"], [role="listbox"], toolbox-drawer-item-list-button, .mat-mdc-menu-panel'
+      )
+    );
+    const seen = new Set();
+    for (const box of containers) {
+      if (!box || isElementInsideHelper(box) || isElementInsideSidenav(box)) continue;
+      const nodes = box.querySelectorAll('button, [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"]');
+      for (const node of nodes) {
+        if (seen.has(node) || !isElementInteractable(node)) continue;
+        seen.add(node);
+        const label = extractPrimaryLabel(node);
+        const aria = normalizeText(node.getAttribute('aria-label') || '');
+        const matched = matchTaskKeyword(label, keywords) || matchTaskKeyword(aria, keywords);
+        if (matched) return { node, label: matched };
+      }
+    }
+    return null;
+  }
+
+  function dismissOpenOverlay(triggerBtn) {
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    } catch {}
+    if (triggerBtn && triggerBtn.getAttribute && triggerBtn.getAttribute('aria-expanded') === 'true') {
+      try {
+        triggerBtn.click();
+      } catch {}
+    }
+  }
+
+  function attemptEnableTaskMode(episode, attempt = 0, { manual = false } = {}) {
+    if (!manual && (!state.autoTaskMode || !isNewChatRoute())) {
+      state.taskModeStatus = 'idle';
+      renderDynamicUI();
+      return;
+    }
+    if (!manual && episode !== newChatEpisodeId) return;
+    if (!manual && taskModeDoneEpisode === episode) return;
+
+    const keywords = parseTaskModeKeywords(state.taskModeKeywords);
+    if (keywords.length === 0) return;
+
+    const composer = findComposerRoot();
+    if (!composer) {
+      if (attempt < 8) {
+        state.taskModeStatus = 'pending';
+        taskModeTimer = window.setTimeout(() => attemptEnableTaskMode(episode, attempt + 1, { manual }), 550);
+      } else {
+        state.taskModeStatus = 'not_found';
+        if (manual) showToast('未找到输入区，请先进入新对话页面');
+        renderDynamicUI();
+      }
+      return;
+    }
+
+    if (!manual && hasComposerDraftText(composer)) {
+      taskModeDoneEpisode = episode;
+      state.taskModeStatus = 'idle';
+      renderDynamicUI();
+      return;
+    }
+
+    const active = findActiveTaskChip(composer, keywords);
+    if (active) {
+      taskModeDoneEpisode = episode;
+      state.taskModeStatus = 'active';
+      renderDynamicUI();
+      if (manual) showToast(`当前已处于「${active.label}」`);
+      return;
+    }
+
+    const direct = findDirectTaskButton(composer, keywords);
+    if (direct) {
+      dispatchClick(direct.node, 1);
+      taskModeDoneEpisode = episode;
+      state.taskModeStatus = 'active';
+      renderDynamicUI();
+      showToast(`已自动进入「${direct.label}」`);
+      log(`新建对话已自动点击直达按钮 "${direct.label}"`);
+      return;
+    }
+
+    const toolsBtn = findToolsDrawerButton(composer);
+    if (!toolsBtn) {
+      if (attempt < 7) {
+        state.taskModeStatus = 'pending';
+        taskModeTimer = window.setTimeout(() => attemptEnableTaskMode(episode, attempt + 1, { manual }), 600);
+      } else {
+        state.taskModeStatus = 'not_found';
+        renderDynamicUI();
+        if (manual) showToast('未找到工具菜单按钮');
+      }
+      return;
+    }
+
+    if (!manual && taskModeMenuTriedEpisode === episode) return;
+    taskModeMenuTriedEpisode = episode;
+    state.taskModeStatus = 'pending';
+    renderDynamicUI();
+    dispatchClick(toolsBtn, 1);
+
+    const checkOverlay = (step) => {
+      if (!manual && episode !== newChatEpisodeId) return;
+      const item = findTaskMenuItemInOverlay(keywords);
+      if (item) {
+        if (isControlSelected(item.node, keywords)) {
+          dismissOpenOverlay(toolsBtn);
+        } else {
+          dispatchClick(item.node, 1);
+        }
+        taskModeDoneEpisode = episode;
+        state.taskModeStatus = 'active';
+        renderDynamicUI();
+        showToast(`已自动进入「${item.label}」`);
+        log(`新建对话已从工具菜单启用 "${item.label}"`);
+        return;
+      }
+      if (step < 5) {
+        taskModeOverlayTimer = window.setTimeout(() => checkOverlay(step + 1), 180);
+        return;
+      }
+      dismissOpenOverlay(toolsBtn);
+      taskModeDoneEpisode = episode;
+      state.taskModeStatus = 'not_found';
+      renderDynamicUI();
+      debugLog(`自动任务模式：未匹配到关键词 (${keywords.join(', ')})`);
+      if (manual) showToast('工具菜单中未匹配到任务模式，可调整匹配名称');
+    };
+    taskModeOverlayTimer = window.setTimeout(() => checkOverlay(0), 220);
+  }
+
+  function triggerNewChatTaskMode(reason = 'route', delayMs = 380) {
+    if (!domInitialized || !state.autoTaskMode || !isNewChatRoute()) return;
+    clearTaskModeTimers();
+    newChatEpisodeId += 1;
+    const ep = newChatEpisodeId;
+    state.taskModeStatus = 'pending';
+    debugLog(`触发新对话任务模式检测 (reason=${reason}, ep=${ep})`);
+    taskModeTimer = window.setTimeout(() => attemptEnableTaskMode(ep, 0, { manual: false }), delayMs);
+  }
+
+  function runTaskModeNow() {
+    clearTaskModeTimers();
+    newChatEpisodeId += 1;
+    attemptEnableTaskMode(newChatEpisodeId, 0, { manual: true });
+  }
+
+  function bindNewChatClickListener() {
+    document.addEventListener('click', (e) => {
+      if (!state.autoTaskMode) return;
+      const target = e.target;
+      if (!target || typeof target.closest !== 'function' || isElementInsideHelper(target)) return;
+      const trigger = target.closest(
+        '[data-test-id="new-chat-button"], a[href="/app"], a[href$="/app"], button[aria-label*="新对话"], button[aria-label*="新對話"], button[aria-label*="New chat"], a[aria-label*="新对话"], a[aria-label*="新對話"], a[aria-label*="New chat"]'
+      );
+      if (!trigger) return;
+      if (isNewChatRoute(window.location.pathname)) {
+        triggerNewChatTaskMode('new-chat-click', 520);
+      }
+    }, true);
+  }
 
   function findSidebarLink(convKey) {
     const parsed = state.accountData.conversations[convKey];
@@ -1553,6 +2014,14 @@
     refreshAccountContext();
     ensureCurrentConversationTracked();
     checkPendingNavMissing();
+    const nowNewChat = isNewChatRoute(window.location.pathname);
+    if (nowNewChat && !wasOnNewChatRoute) {
+      triggerNewChatTaskMode('route-enter', 420);
+    } else if (!nowNewChat) {
+      clearTaskModeTimers();
+      state.taskModeStatus = 'idle';
+    }
+    wasOnNewChatRoute = nowNewChat;
     broadcastPresence(true);
     window.setTimeout(() => {
       if (state.currentConv) ensureCurrentConversationTracked();
@@ -1603,11 +2072,14 @@
       c.updatedAt = now;
       return true;
     });
+    const beforeRects = captureFolderRects();
+    if (folderId) touchFolderTrigger(folderId, Date.now(), { broadcast: true, render: false });
     const folder = state.accountData.folders.find((f) => f.id === folderId);
     showToast(folder ? `已移至「${folder.name}」` : '已移回未分类');
     state.movePickerKey = null;
     lastStructureSig = '';
     renderUI();
+    playFolderFlip(beforeRects);
   }
 
   function toggleConversationPin(convKey) {
@@ -1710,6 +2182,7 @@
       }
       return true;
     });
+    if (createdId) touchFolderTrigger(createdId, Date.now(), { broadcast: true, render: false });
     state.folderForm = null;
     lastStructureSig = '';
     renderUI();
@@ -1734,9 +2207,93 @@
     lastStructureSig = computeStructureSig();
   }
 
+  function captureFolderRects() {
+    const map = new Map();
+    if (!ui || !state.drawerOpen || state.activeTab !== 'spaces') return map;
+    for (const sec of ui.shadow.querySelectorAll('[data-user-folder="true"]')) {
+      const id = sec.getAttribute('data-folder-section');
+      if (id && typeof sec.getBoundingClientRect === 'function') {
+        map.set(id, sec.getBoundingClientRect().top);
+      }
+    }
+    return map;
+  }
+
+  function playFolderFlip(beforeRects) {
+    if (!ui || !beforeRects || beforeRects.size === 0) return;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const targets = [];
+    for (const sec of ui.shadow.querySelectorAll('[data-user-folder="true"]')) {
+      const id = sec.getAttribute('data-folder-section');
+      if (!id || !beforeRects.has(id) || typeof sec.getBoundingClientRect !== 'function') continue;
+      const dy = beforeRects.get(id) - sec.getBoundingClientRect().top;
+      if (Math.abs(dy) >= 1) {
+        sec.style.transition = 'none';
+        sec.style.transform = `translate3d(0, ${dy}px, 0)`;
+        targets.push(sec);
+      }
+    }
+    if (targets.length === 0) return;
+    void ui.spacesDynamic.offsetWidth;
+    window.requestAnimationFrame(() => {
+      for (const sec of targets) {
+        sec.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+        sec.style.transform = '';
+      }
+      window.setTimeout(() => {
+        for (const sec of targets) {
+          sec.style.transition = '';
+        }
+      }, 310);
+    });
+  }
+
+  function clearDragIndicators() {
+    if (!ui) return;
+    for (const node of ui.shadow.querySelectorAll('[data-drop-over], [data-drop-pos], [data-dragging-folder], [data-dragging-item]')) {
+      node.removeAttribute('data-drop-over');
+      node.removeAttribute('data-drop-pos');
+      node.removeAttribute('data-dragging-folder');
+      node.removeAttribute('data-dragging-item');
+    }
+  }
+
+  function moveFolderRelative(sourceId, targetId, position = 'before') {
+    if (!sourceId || !targetId || sourceId === targetId) return false;
+    const wasRecent = normalizeFolderSortMode(state.accountData.folderSortMode) !== 'manual';
+    const beforeRects = captureFolderRects();
+    const ok = mutateCurrentAccount((acc, now) => {
+      const list = getSortedFolders(acc, state.visits);
+      const srcIdx = list.findIndex((f) => f.id === sourceId);
+      const rawTgtIdx = list.findIndex((f) => f.id === targetId);
+      if (srcIdx < 0 || rawTgtIdx < 0) return false;
+      const [moved] = list.splice(srcIdx, 1);
+      const tgtIdx = list.findIndex((f) => f.id === targetId);
+      const insertIdx = position === 'after' ? tgtIdx + 1 : tgtIdx;
+      if (insertIdx === srcIdx) return false;
+      list.splice(insertIdx, 0, moved);
+      list.forEach((f, i) => {
+        f.order = i;
+        f.updatedAt = now;
+      });
+      acc.folders = list;
+      acc.folderSortMode = 'manual';
+      acc.folderSortUpdatedAt = now;
+      return true;
+    }, { broadcast: true, render: false });
+    if (!ok) return false;
+    lastStructureSig = '';
+    renderUI();
+    playFolderFlip(beforeRects);
+    if (wasRecent) showToast('已调整顺序并切换为手动排序');
+    return true;
+  }
+
   function reorderFolder(folderId, delta) {
-    mutateCurrentAccount((acc, now) => {
-      const list = [...acc.folders].sort((a, b) => a.order - b.order);
+    const wasRecent = normalizeFolderSortMode(state.accountData.folderSortMode) !== 'manual';
+    const beforeRects = captureFolderRects();
+    const ok = mutateCurrentAccount((acc, now) => {
+      const list = getSortedFolders(acc, state.visits);
       const idx = list.findIndex((f) => f.id === folderId);
       const nextIdx = idx + delta;
       if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return false;
@@ -1747,8 +2304,73 @@
         f.updatedAt = now;
       });
       acc.folders = list;
+      acc.folderSortMode = 'manual';
+      acc.folderSortUpdatedAt = now;
       return true;
-    });
+    }, { broadcast: true, render: false });
+    if (!ok) return;
+    lastStructureSig = '';
+    renderUI();
+    playFolderFlip(beforeRects);
+    if (wasRecent) showToast('已调整顺序并切换为手动排序');
+  }
+
+  function setFolderSortMode(mode) {
+    const next = normalizeFolderSortMode(mode);
+    if (normalizeFolderSortMode(state.accountData.folderSortMode) === next) return;
+    const beforeRects = captureFolderRects();
+    mutateCurrentAccount((acc, now) => {
+      acc.folderSortMode = next;
+      acc.folderSortUpdatedAt = now;
+      return true;
+    }, { broadcast: true, render: false });
+    lastStructureSig = '';
+    renderUI();
+    playFolderFlip(beforeRects);
+    showToast(next === 'recent' ? '已按最近触发排序' : '已切换为手动排序');
+  }
+
+  function toggleFolderSortMode() {
+    const cur = normalizeFolderSortMode(state.accountData.folderSortMode);
+    setFolderSortMode(cur === 'recent' ? 'manual' : 'recent');
+  }
+
+  function setFontScale(key, { save = true, toast = false } = {}) {
+    const preset = getFontPreset(key);
+    state.fontScale = preset.key;
+    if (save) saveRaw(STORAGE_KEYS.fontScale, preset.key);
+    renderDynamicUI();
+    if (toast) showToast(`字体大小：${preset.label}`);
+  }
+
+  function cycleFontScale() {
+    const idx = FONT_PRESETS.findIndex((p) => p.key === state.fontScale);
+    const next = FONT_PRESETS[(idx + 1) % FONT_PRESETS.length];
+    setFontScale(next.key, { save: true, toast: true });
+  }
+
+  function toggleAutoTaskMode() {
+    state.autoTaskMode = !state.autoTaskMode;
+    saveRaw(STORAGE_KEYS.autoTaskMode, state.autoTaskMode);
+    if (state.autoTaskMode) {
+      if (isNewChatRoute()) triggerNewChatTaskMode('toggle-on', 150);
+    } else {
+      clearTaskModeTimers();
+      state.taskModeStatus = 'idle';
+    }
+    registerMenus();
+    renderDynamicUI();
+    showToast(state.autoTaskMode ? '已开启新对话自动进入任务模式' : '已关闭新对话自动进入任务模式');
+  }
+
+  function saveTaskModeKeywords(rawText, { save = true, toast = true } = {}) {
+    const cleaned = typeof rawText === 'string' && rawText.trim() ? rawText.trim() : DEFAULT_TASK_MODE_KEYWORDS;
+    state.taskModeKeywords = cleaned;
+    if (save) saveRaw(STORAGE_KEYS.taskModeKeywords, cleaned);
+    if (ui && ui.taskKwInput && ui.taskKwInput.value !== cleaned) {
+      ui.taskKwInput.value = cleaned;
+    }
+    if (toast) showToast('已保存任务模式匹配词');
   }
 
   function deleteFolder(folderId) {
@@ -1944,7 +2566,7 @@
     svg.setAttribute('height', String(size));
     svg.setAttribute('fill', 'none');
     svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.9');
+    svg.setAttribute('stroke-width', name === 'grip' ? '2.5' : '1.9');
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
     const path = document.createElementNS(SVG_NS, 'path');
@@ -1967,9 +2589,10 @@
       * { box-sizing: border-box; }
       .shell {
         --ease: cubic-bezier(0.22, 1, 0.36, 1);
+        --fs: 1;
         --bg: rgba(24, 25, 28, 0.84);
         --bg-solid: #1e1f23;
-        --handle-bg: rgba(30, 31, 35, 0.72);
+        --handle-bg: rgba(34, 37, 44, 0.90);
         --card: rgba(255, 255, 255, 0.045);
         --card-hover: rgba(255, 255, 255, 0.085);
         --active-bg: rgba(138, 180, 248, 0.14);
@@ -1993,14 +2616,14 @@
         position: fixed;
         inset: 0;
         color: var(--text);
-        font-size: 12.5px;
+        font-size: calc(12.5px * var(--fs, 1));
         line-height: 1.4;
         user-select: none;
       }
       .shell[data-theme="light"] {
         --bg: rgba(252, 252, 254, 0.86);
         --bg-solid: #ffffff;
-        --handle-bg: rgba(255, 255, 255, 0.78);
+        --handle-bg: rgba(255, 255, 255, 0.94);
         --card: rgba(15, 23, 42, 0.04);
         --card-hover: rgba(15, 23, 42, 0.075);
         --active-bg: rgba(26, 115, 232, 0.10);
@@ -2045,37 +2668,58 @@
       .handle {
         position: relative;
         appearance: none;
-        border: 0;
+        border: 1px solid var(--border-strong);
         margin: 0;
-        padding: 0;
-        width: 10px;
-        height: 62px;
+        padding: 0 4px;
+        width: 26px;
+        height: 112px;
         background: var(--handle-bg);
         color: var(--text);
-        backdrop-filter: blur(18px) saturate(160%);
-        -webkit-backdrop-filter: blur(18px) saturate(160%);
-        box-shadow: var(--shadow-sm);
+        backdrop-filter: blur(20px) saturate(175%);
+        -webkit-backdrop-filter: blur(20px) saturate(175%);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 4px;
+        gap: 2px;
         overflow: hidden;
         cursor: pointer;
         pointer-events: auto;
-        opacity: 0.72;
+        opacity: 0.94;
         touch-action: none;
-        transition: width 0.24s var(--ease), height 0.24s var(--ease), padding 0.24s var(--ease), opacity 0.18s ease, box-shadow 0.2s ease;
+        transition: width 0.26s var(--ease), padding 0.26s var(--ease), opacity 0.18s ease, box-shadow 0.22s ease, border-color 0.22s ease;
       }
-      .shell[data-side="right"] .handle { border-radius: 12px 0 0 12px; }
-      .shell[data-side="left"] .handle { border-radius: 0 12px 12px 0; }
+      .shell[data-theme="light"] .handle {
+        box-shadow: 0 6px 20px rgba(15, 23, 42, 0.18), 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+      }
+      .shell[data-side="right"] .handle {
+        border-right: 0;
+        border-radius: 14px 0 0 14px;
+        flex-direction: row-reverse;
+      }
+      .shell[data-side="left"] .handle {
+        border-left: 0;
+        border-radius: 0 14px 14px 0;
+        flex-direction: row;
+      }
+      .shell[data-status="on"] .handle {
+        border-color: rgba(52, 211, 153, 0.45);
+        box-shadow: 0 8px 26px rgba(0, 0, 0, 0.36), 0 0 14px var(--on-soft);
+      }
+      .shell[data-status="paused"] .handle {
+        border-color: rgba(251, 191, 36, 0.48);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), 0 0 12px var(--pause-soft);
+      }
       .handle:hover {
-        width: 44px;
-        height: 44px;
-        padding: 0 8px;
+        width: 50px;
+        padding: 0 9px;
+        gap: 5px;
         opacity: 1;
-        box-shadow: var(--shadow-sm), 0 0 0 1px var(--border-strong) inset;
+        box-shadow: var(--shadow-sm), 0 0 18px var(--on-soft);
       }
-      .handle.has-count:hover { width: 58px; }
+      .shell[data-status="off"] .handle:hover { box-shadow: var(--shadow-sm); }
+      .shell[data-status="paused"] .handle:hover { box-shadow: var(--shadow-sm), 0 0 16px var(--pause-soft); }
+      .handle.has-count:hover { width: 68px; }
       .shell[data-dragging="true"] .handle {
         transition: none;
         cursor: grabbing;
@@ -2083,38 +2727,56 @@
       }
 
       .bar {
-        width: 3px;
-        height: 24px;
+        width: 4px;
+        height: 46px;
         border-radius: 999px;
         background: var(--off);
         flex: none;
-        transition: width 0.22s var(--ease), height 0.22s var(--ease), background 0.2s ease, box-shadow 0.2s ease;
+        transition: width 0.24s var(--ease), height 0.24s var(--ease), background 0.2s ease, box-shadow 0.2s ease;
       }
       .shell[data-status="on"] .bar {
         background: var(--on);
-        box-shadow: 0 0 10px var(--on-soft);
-        animation: breathe 3.2s ease-in-out infinite;
+        box-shadow: 0 0 12px var(--on);
+        animation: breathe 3s ease-in-out infinite;
       }
-      .shell[data-status="paused"] .bar { background: var(--pause); }
-      .handle:hover .bar { width: 6px; height: 6px; animation: none; }
-      .shell[data-status="on"] .handle:hover .bar { box-shadow: 0 0 0 3px var(--on-soft); }
-      .shell[data-status="paused"] .handle:hover .bar { box-shadow: 0 0 0 3px var(--pause-soft); }
+      .shell[data-status="paused"] .bar {
+        background: var(--pause);
+        box-shadow: 0 0 10px var(--pause-soft);
+      }
+      .handle:hover .bar { width: 7px; height: 7px; animation: none; }
+      .shell[data-status="on"] .handle:hover .bar { box-shadow: 0 0 0 3.5px var(--on-soft); }
+      .shell[data-status="paused"] .handle:hover .bar { box-shadow: 0 0 0 3.5px var(--pause-soft); }
 
       .handle-peek {
         display: inline-flex;
         align-items: center;
+        justify-content: center;
         gap: 3px;
-        max-width: 0;
-        opacity: 0;
-        overflow: hidden;
-        transform: translateX(4px);
-        transition: max-width 0.24s var(--ease), opacity 0.18s ease 0.04s, transform 0.24s var(--ease);
-        font-size: 10.5px;
+        flex: none;
+        color: var(--muted);
+        opacity: 0.9;
+        transition: color 0.18s ease, opacity 0.18s ease, transform 0.24s var(--ease);
+        font-size: calc(11px * var(--fs, 1));
         font-weight: 600;
         font-variant-numeric: tabular-nums;
       }
-      .shell[data-side="left"] .handle-peek { transform: translateX(-4px); }
-      .handle:hover .handle-peek { max-width: 42px; opacity: 1; transform: translateX(0); }
+      .handle-arrow {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        transition: transform 0.24s var(--ease);
+      }
+      .handle:hover .handle-peek { color: var(--text); opacity: 1; }
+      .shell[data-side="right"] .handle:hover .handle-arrow { transform: translateX(-2px); }
+      .shell[data-side="left"] .handle:hover .handle-arrow { transform: translateX(2px); }
+      .handle-count {
+        max-width: 0;
+        opacity: 0;
+        overflow: hidden;
+        transition: max-width 0.24s var(--ease), opacity 0.18s ease 0.04s;
+      }
+      .handle.has-count:hover .handle-count { max-width: 28px; opacity: 1; }
 
       .handle.pulse::after {
         content: "";
@@ -2134,7 +2796,7 @@
         backdrop-filter: blur(18px) saturate(160%);
         -webkit-backdrop-filter: blur(18px) saturate(160%);
         box-shadow: var(--shadow-sm);
-        font-size: 11px;
+        font-size: calc(11px * var(--fs, 1));
         font-weight: 500;
         white-space: nowrap;
         max-width: 220px;
@@ -2169,8 +2831,7 @@
         position: fixed;
         top: 12px;
         bottom: 12px;
-        width: 320px;
-        max-width: calc(100vw - 24px);
+        width: clamp(316px, calc(320px + (var(--fs, 1) - 1) * 165px), calc(100vw - 24px));
         border-radius: 20px;
         background: var(--bg);
         backdrop-filter: blur(28px) saturate(180%);
@@ -2181,7 +2842,7 @@
         overflow: hidden;
         pointer-events: none;
         opacity: 0;
-        transition: transform 0.34s var(--ease), opacity 0.22s ease;
+        transition: transform 0.34s var(--ease), opacity 0.22s ease, width 0.24s var(--ease);
         will-change: transform, opacity;
       }
       .shell[data-side="right"] .drawer {
@@ -2208,10 +2869,10 @@
       }
       .brand { display: flex; flex-direction: column; min-width: 0; }
       .brand-row { display: flex; align-items: center; gap: 6px; }
-      .brand-title { font-size: 13.5px; font-weight: 650; letter-spacing: -0.01em; }
-      .brand-ver { font-size: 10px; color: var(--muted); }
+      .brand-title { font-size: calc(13.5px * var(--fs, 1)); font-weight: 650; letter-spacing: -0.01em; }
+      .brand-ver { font-size: calc(10px * var(--fs, 1)); color: var(--muted); }
       .acct-label {
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--fs, 1));
         color: var(--muted);
         white-space: nowrap;
         overflow: hidden;
@@ -2267,7 +2928,7 @@
         box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--border) inset;
         transition: transform 0.26s var(--ease);
       }
-      .shell[data-tab="auto"] .tab-slider { transform: translateX(100%); }
+      .shell[data-tab="enhance"] .tab-slider { transform: translateX(100%); }
       .tab-btn {
         position: relative;
         z-index: 1;
@@ -2275,8 +2936,9 @@
         border: 0;
         background: transparent;
         color: var(--muted);
-        height: 28px;
-        font: 500 12px/1 inherit;
+        min-height: calc(28px * max(1, var(--fs, 1)));
+        padding: 4px 0;
+        font: 500 calc(12px * var(--fs, 1))/1 inherit;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -2285,7 +2947,7 @@
         transition: color 0.18s ease;
       }
       .shell[data-tab="spaces"] .tab-btn[data-id="spaces"],
-      .shell[data-tab="auto"] .tab-btn[data-id="auto"] { color: var(--text); }
+      .shell[data-tab="enhance"] .tab-btn[data-id="enhance"] { color: var(--text); }
       .status-dot {
         width: 6px;
         height: 6px;
@@ -2296,7 +2958,7 @@
       .shell[data-status="on"] .status-dot { background: var(--on); box-shadow: 0 0 0 2.5px var(--on-soft); }
       .shell[data-status="paused"] .status-dot { background: var(--pause); box-shadow: 0 0 0 2.5px var(--pause-soft); }
       .mini-badge {
-        font-size: 10px;
+        font-size: calc(10px * var(--fs, 1));
         padding: 1px 5px;
         border-radius: 999px;
         background: var(--card-hover);
@@ -2316,7 +2978,7 @@
       }
       .view { display: none; flex-direction: column; gap: 10px; }
       .shell[data-tab="spaces"] .view[data-view="spaces"],
-      .shell[data-tab="auto"] .view[data-view="auto"] {
+      .shell[data-tab="enhance"] .view[data-view="enhance"] {
         display: flex;
         animation: slideFadeIn 0.2s var(--ease);
       }
@@ -2333,9 +2995,9 @@
       }
       .cur-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
       .cur-meta { min-width: 0; display: flex; flex-direction: column; }
-      .cur-kicker { font-size: 10px; color: var(--muted); }
+      .cur-kicker { font-size: calc(10px * var(--fs, 1)); color: var(--muted); }
       .cur-title {
-        font-size: 12px;
+        font-size: calc(12px * var(--fs, 1));
         font-weight: 600;
         white-space: nowrap;
         overflow: hidden;
@@ -2347,10 +3009,10 @@
         border: 0.5px solid var(--border);
         background: transparent;
         color: var(--muted);
-        height: 23px;
-        padding: 0 8px;
+        min-height: calc(23px * max(1, var(--fs, 1)));
+        padding: 3px 9px;
         border-radius: 999px;
-        font: 500 11px/1 inherit;
+        font: 500 calc(11px * var(--fs, 1))/1.1 inherit;
         display: inline-flex;
         align-items: center;
         gap: 5px;
@@ -2375,8 +3037,8 @@
         display: flex;
         align-items: center;
         gap: 6px;
-        height: 31px;
-        padding: 0 9px;
+        min-height: calc(31px * max(1, var(--fs, 1)));
+        padding: 3px 9px;
         border-radius: 10px;
         background: var(--card);
         border: 0.5px solid transparent;
@@ -2391,7 +3053,7 @@
         outline: 0;
         background: transparent;
         color: var(--text);
-        font: 400 12px/1.3 inherit;
+        font: 400 calc(12px * var(--fs, 1))/1.3 inherit;
         user-select: text;
       }
       .text-input {
@@ -2403,7 +3065,7 @@
       }
       .text-input:focus { border-color: var(--primary); }
       .kbd {
-        font-size: 9.5px;
+        font-size: calc(9.5px * var(--fs, 1));
         color: var(--muted);
         padding: 1px 4px;
         border-radius: 4px;
@@ -2442,10 +3104,10 @@
       .btn {
         appearance: none;
         border: 0;
-        height: 26px;
-        padding: 0 10px;
+        min-height: calc(26px * max(1, var(--fs, 1)));
+        padding: 4px 10px;
         border-radius: 8px;
-        font: 500 11px/1 inherit;
+        font: 500 calc(11px * var(--fs, 1))/1 inherit;
         display: inline-flex;
         align-items: center;
         gap: 5px;
@@ -2488,13 +3150,13 @@
       .sec-name {
         flex: 1;
         min-width: 0;
-        font-size: 12px;
+        font-size: calc(12px * var(--fs, 1));
         font-weight: 600;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .sec-count { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+      .sec-count { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); font-variant-numeric: tabular-nums; }
       .sec-tools {
         display: inline-flex;
         align-items: center;
@@ -2519,7 +3181,7 @@
       }
       .section[data-collapsed="true"] .sec-inner { opacity: 0; }
       .conv-list { display: flex; flex-direction: column; gap: 2px; padding: 0 5px 6px; }
-      .empty-tip { font-size: 11px; color: var(--muted); padding: 6px 8px 8px; text-align: center; }
+      .empty-tip { font-size: calc(11px * var(--fs, 1)); color: var(--muted); padding: 6px 8px 8px; text-align: center; }
 
       /* 对话条目 */
       .conv {
@@ -2549,13 +3211,13 @@
       .conv-title {
         flex: 1;
         min-width: 0;
-        font-size: 11.8px;
+        font-size: calc(11.8px * var(--fs, 1));
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .conv-tag {
-        font-size: 9.5px;
+        font-size: calc(9.5px * var(--fs, 1));
         padding: 0 4px;
         border-radius: 4px;
         background: var(--pause-soft);
@@ -2600,14 +3262,14 @@
         min-width: 0;
       }
       .stat-val {
-        font-size: 13px;
+        font-size: calc(13px * var(--fs, 1));
         font-weight: 650;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .stat-key { font-size: 10px; color: var(--muted); }
+      .stat-key { font-size: calc(10px * var(--fs, 1)); color: var(--muted); }
       .group {
         background: var(--card);
         border-radius: 12px;
@@ -2626,9 +3288,9 @@
       }
       .row:first-child { border-top: 0; }
       .row-text { display: flex; flex-direction: column; min-width: 0; }
-      .row-label { font-size: 12px; font-weight: 500; }
+      .row-label { font-size: calc(12px * var(--fs, 1)); font-weight: 500; }
       .row-sub {
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--fs, 1));
         color: var(--muted);
         white-space: nowrap;
         overflow: hidden;
@@ -2666,12 +3328,12 @@
       }
 
       .hist-list { display: flex; flex-direction: column; gap: 5px; padding: 2px; }
-      .hist-item { display: flex; align-items: center; gap: 6px; font-size: 10.8px; color: var(--muted); min-width: 0; }
+      .hist-item { display: flex; align-items: center; gap: 6px; font-size: calc(10.8px * var(--fs, 1)); color: var(--muted); min-width: 0; }
       .hist-tag {
         flex: none;
         padding: 1px 5px;
         border-radius: 4px;
-        font-size: 9.5px;
+        font-size: calc(9.5px * var(--fs, 1));
         font-weight: 500;
         background: var(--on-soft);
         color: var(--on);
@@ -2701,7 +3363,7 @@
         color: var(--text);
         border: 0.5px solid var(--border-strong);
         box-shadow: var(--shadow-sm);
-        font-size: 11px;
+        font-size: calc(11px * var(--fs, 1));
         text-align: center;
         pointer-events: none;
         opacity: 0;
@@ -2709,6 +3371,146 @@
         transition: opacity 0.18s var(--ease), transform 0.22s var(--ease);
       }
       .toast[data-show="true"] { opacity: 1; transform: translateY(0) scale(1); }
+
+
+      /* 分区列表头与排序切换 */
+      .folders-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 2px 4px 0;
+        margin-bottom: -3px;
+      }
+      .folders-bar-title, .group-kicker {
+        font-size: calc(10.5px * var(--fs, 1));
+        font-weight: 600;
+        color: var(--muted);
+        letter-spacing: 0.02em;
+      }
+      .group-kicker {
+        padding: 2px 4px 0;
+        margin-bottom: -5px;
+      }
+      .sort-pill {
+        appearance: none;
+        border: 0.5px solid var(--border);
+        background: transparent;
+        color: var(--muted);
+        padding: 2.5px 7px;
+        border-radius: 999px;
+        font: 500 calc(10.2px * var(--fs, 1))/1.15 inherit;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.12s var(--ease);
+      }
+      .sort-pill:hover { background: var(--card-hover); color: var(--text); border-color: var(--border-strong); }
+      .sort-pill:active { transform: scale(0.95); }
+      .sort-pill[data-mode="recent"] { color: var(--primary); border-color: rgba(138, 180, 248, 0.35); background: var(--active-bg); }
+
+      /* 分区拖拽抓手与插入指示线 */
+      .section { position: relative; }
+      .section[data-user-folder="true"] .sec-head { cursor: grab; }
+      .section[data-user-folder="true"] .sec-head:active { cursor: grabbing; }
+      .sec-grip {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--muted);
+        opacity: 0.38;
+        margin-left: -2px;
+        margin-right: -2px;
+        flex: none;
+        transition: opacity 0.16s ease, color 0.16s ease;
+      }
+      .sec-head:hover .sec-grip { opacity: 0.88; color: var(--text); }
+      .section[data-dragging-folder="true"] {
+        opacity: 0.4;
+        transform: scale(0.985);
+      }
+      .section[data-drop-pos="before"]::before,
+      .section[data-drop-pos="after"]::after {
+        content: "";
+        position: absolute;
+        left: 8px;
+        right: 8px;
+        height: 2.5px;
+        border-radius: 999px;
+        background: var(--primary);
+        box-shadow: 0 0 8px var(--primary);
+        pointer-events: none;
+        z-index: 4;
+      }
+      .section[data-drop-pos="before"]::before { top: -5.5px; }
+      .section[data-drop-pos="after"]::after { bottom: -5.5px; }
+
+      /* 增强页：任务模式匹配词内联配置 */
+      .sub-config {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 10px 9px;
+      }
+      .sub-config[hidden] { display: none; }
+      .sub-config .text-input {
+        min-height: calc(27px * max(1, var(--fs, 1)));
+        height: auto;
+        padding: 3px 8px;
+        font-size: calc(10.8px * var(--fs, 1));
+      }
+
+      /* 抽屉字体大小分段选择器 */
+      .font-row {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        padding: 8px 10px;
+      }
+      .font-row + .row, .row + .font-row { border-top: 0.5px solid var(--border); }
+      .font-seg {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        padding: 2.5px;
+        border-radius: 9px;
+        background: var(--card-hover);
+      }
+      .font-seg-slider {
+        position: absolute;
+        top: 2.5px;
+        left: 2.5px;
+        width: calc((100% - 5px) / 4);
+        height: calc(100% - 5px);
+        border-radius: 7px;
+        background: var(--bg-solid);
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2), 0 0 0 0.5px var(--border) inset;
+        transform: translateX(calc(var(--idx, 1) * 100%));
+        transition: transform 0.24s var(--ease);
+        pointer-events: none;
+      }
+      .font-opt {
+        position: relative;
+        z-index: 1;
+        appearance: none;
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        padding: 5px 0;
+        border-radius: 7px;
+        font: 500 calc(11px * var(--fs, 1))/1 inherit;
+        cursor: pointer;
+        transition: color 0.16s ease;
+      }
+      .font-opt[data-active="true"] { color: var(--text); font-weight: 600; }
+      .font-quick-btn {
+        width: auto;
+        min-width: 28px;
+        padding: 0 6px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
 
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
@@ -2736,9 +3538,10 @@
   }
 
   function setActiveTab(tab) {
-    if (state.activeTab === tab) return;
-    state.activeTab = tab;
-    saveSession(SESSION_KEYS.activeTab, tab);
+    const next = normalizeActiveTab(tab);
+    if (state.activeTab === next) return;
+    state.activeTab = next;
+    saveSession(SESSION_KEYS.activeTab, next);
     renderUI();
   }
 
@@ -2836,6 +3639,7 @@
     drawer.addEventListener('mouseleave', () => {
       if (!state.hoverOpen || !state.drawerOpen || state.drawerPinned) return;
       if (state.folderForm || state.aliasEditKey || state.pendingImport) return;
+      if (ui && ui.taskKwInput && ui.shadow && ui.shadow.activeElement === ui.taskKwInput) return;
       hoverCloseTimer = window.setTimeout(() => {
         hoverCloseTimer = null;
         setDrawerOpen(false);
@@ -2884,8 +3688,8 @@
     handle.setAttribute('aria-label', '打开 Gemini 工作区抽屉（可拖动贴边，Alt+点击暂停本页）');
     const bar = el('span', 'bar');
     const handlePeek = el('span', 'handle-peek');
-    const handleArrow = el('span');
-    const handleCount = el('span');
+    const handleArrow = el('span', 'handle-arrow');
+    const handleCount = el('span', 'handle-count');
     handlePeek.appendChild(handleArrow);
     handlePeek.appendChild(handleCount);
     handle.appendChild(bar);
@@ -2930,17 +3734,17 @@
     tabSpaces.type = 'button';
     tabSpaces.setAttribute('data-id', 'spaces');
     tabSpaces.addEventListener('click', () => setActiveTab('spaces'));
-    const tabAuto = el('button', 'tab-btn');
-    tabAuto.type = 'button';
-    tabAuto.setAttribute('data-id', 'auto');
-    tabAuto.appendChild(el('span', 'status-dot'));
-    tabAuto.appendChild(el('span', '', '自动允许'));
+    const tabEnhance = el('button', 'tab-btn');
+    tabEnhance.type = 'button';
+    tabEnhance.setAttribute('data-id', 'enhance');
+    tabEnhance.appendChild(el('span', 'status-dot'));
+    tabEnhance.appendChild(el('span', '', '增强'));
     const tabAutoCount = el('span', 'mini-badge');
     tabAutoCount.hidden = true;
-    tabAuto.appendChild(tabAutoCount);
-    tabAuto.addEventListener('click', () => setActiveTab('auto'));
+    tabEnhance.appendChild(tabAutoCount);
+    tabEnhance.addEventListener('click', () => setActiveTab('enhance'));
     tabs.appendChild(tabSpaces);
-    tabs.appendChild(tabAuto);
+    tabs.appendChild(tabEnhance);
 
     const body = el('div', 'body');
 
@@ -3010,9 +3814,9 @@
     spacesView.appendChild(searchRow);
     spacesView.appendChild(spacesDynamic);
 
-    // 自动允许视图
-    const autoView = el('div', 'view');
-    autoView.setAttribute('data-view', 'auto');
+    // 增强设置视图（自动允许、对话自动化、后台保活、外观与交互）
+    const enhanceView = el('div', 'view');
+    enhanceView.setAttribute('data-view', 'enhance');
     const stats = el('div', 'stats');
     const mkStat = (k) => {
       const box = el('div', 'stat');
@@ -3043,9 +3847,60 @@
     grpBg.appendChild(swKeepAlive.row);
     grpBg.appendChild(swAudio.row);
 
+    const grpTask = el('div', 'group');
+    const swAutoTask = createSwitchRow('新建对话自动进入任务模式', '进入新对话页时自动选择任务模式', toggleAutoTaskMode);
+    const taskKwRow = el('div', 'sub-config');
+    const taskKwInput = el('input', 'text-input');
+    taskKwInput.type = 'text';
+    taskKwInput.value = state.taskModeKeywords;
+    taskKwInput.placeholder = DEFAULT_TASK_MODE_KEYWORDS;
+    taskKwInput.title = '多个按钮名称用逗号分隔';
+    taskKwInput.addEventListener('change', () => saveTaskModeKeywords(taskKwInput.value));
+    taskKwInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveTaskModeKeywords(taskKwInput.value);
+        runTaskModeNow();
+      }
+    });
+    const taskTestBtn = el('button', 'btn', '试运行');
+    taskTestBtn.type = 'button';
+    taskTestBtn.title = '立即在当前页面尝试切换任务模式';
+    taskTestBtn.addEventListener('click', () => {
+      saveTaskModeKeywords(taskKwInput.value, { save: true, toast: false });
+      runTaskModeNow();
+    });
+    taskKwRow.appendChild(taskKwInput);
+    taskKwRow.appendChild(taskTestBtn);
+    grpTask.appendChild(swAutoTask.row);
+    grpTask.appendChild(taskKwRow);
+
     const grpUx = el('div', 'group');
+    const fontRow = el('div', 'font-row');
+    const fontText = el('div', 'row-text');
+    fontText.appendChild(el('span', 'row-label', '抽屉字体大小'));
+    const fontSub = el('span', 'row-sub', '当前：标准（跨标签页同步）');
+    fontText.appendChild(fontSub);
+    const fontSeg = el('div', 'font-seg');
+    fontSeg.setAttribute('role', 'radiogroup');
+    fontSeg.setAttribute('aria-label', '抽屉字体大小');
+    const fontSlider = el('div', 'font-seg-slider');
+    fontSeg.appendChild(fontSlider);
+    const fontBtns = new Map();
+    for (const preset of FONT_PRESETS) {
+      const b = el('button', 'font-opt', preset.label);
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('data-scale', preset.key);
+      b.addEventListener('click', () => setFontScale(preset.key, { save: true, toast: false }));
+      fontSeg.appendChild(b);
+      fontBtns.set(preset.key, b);
+    }
+    fontRow.appendChild(fontText);
+    fontRow.appendChild(fontSeg);
     const swHover = createSwitchRow('悬停边缘自动展开', '移入侧边手柄自动拉出', toggleHoverOpen);
-    const swDebug = createSwitchRow('调试日志', '在控制台输出跳过原因', toggleDebug);
+    const swDebug = createSwitchRow('调试日志', '在控制台输出跳过与匹配原因', toggleDebug);
+    grpUx.appendChild(fontRow);
     grpUx.appendChild(swHover.row);
     grpUx.appendChild(swDebug.row);
 
@@ -3053,14 +3908,19 @@
     const histList = el('div', 'hist-list');
     histBox.appendChild(histList);
 
-    autoView.appendChild(stats);
-    autoView.appendChild(grpMain);
-    autoView.appendChild(grpBg);
-    autoView.appendChild(grpUx);
-    autoView.appendChild(histBox);
+    enhanceView.appendChild(el('div', 'group-kicker', '自动允许'));
+    enhanceView.appendChild(stats);
+    enhanceView.appendChild(grpMain);
+    enhanceView.appendChild(histBox);
+    enhanceView.appendChild(el('div', 'group-kicker', '对话自动化'));
+    enhanceView.appendChild(grpTask);
+    enhanceView.appendChild(el('div', 'group-kicker', '后台保活'));
+    enhanceView.appendChild(grpBg);
+    enhanceView.appendChild(el('div', 'group-kicker', '外观与交互'));
+    enhanceView.appendChild(grpUx);
 
     body.appendChild(spacesView);
-    body.appendChild(autoView);
+    body.appendChild(enhanceView);
 
     // 底栏 + 隐藏导入框
     const foot = el('div', 'foot');
@@ -3109,7 +3969,13 @@
     importBtn.appendChild(iconSvg('upload', 13));
     importBtn.addEventListener('click', () => fileInput.click());
 
+    const fontQuickBtn = el('button', 'icon-btn font-quick-btn', 'Aa');
+    fontQuickBtn.type = 'button';
+    fontQuickBtn.title = '切换抽屉字体大小';
+    fontQuickBtn.addEventListener('click', cycleFontScale);
+
     footLeft.appendChild(syncBtn);
+    footLeft.appendChild(fontQuickBtn);
     footLeft.appendChild(exportBtn);
     footLeft.appendChild(importBtn);
     footLeft.appendChild(fileInput);
@@ -3158,6 +4024,13 @@
       swUnsafe,
       swKeepAlive,
       swAudio,
+      swAutoTask,
+      taskKwRow,
+      taskKwInput,
+      fontSub,
+      fontSeg,
+      fontBtns,
+      fontQuickBtn,
       swHover,
       swDebug,
       histBox,
@@ -3241,19 +4114,19 @@
     if (isMoving) row.setAttribute('data-keep-tools', 'true');
 
     row.addEventListener('dragstart', (e) => {
+      e.stopPropagation();
+      state.dragFolderId = null;
       state.dragConvKey = conv.key;
       row.setAttribute('data-dragging-item', 'true');
       if (e.dataTransfer) {
         e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('application/x-gemini-conv', conv.key);
         e.dataTransfer.setData('text/plain', conv.key);
       }
     });
     row.addEventListener('dragend', () => {
       state.dragConvKey = null;
-      row.removeAttribute('data-dragging-item');
-      for (const s of ui.shadow.querySelectorAll('[data-drop-over="true"]')) {
-        s.removeAttribute('data-drop-over');
-      }
+      clearDragIndicators();
     });
 
     if (isRenaming) {
@@ -3386,34 +4259,85 @@
     return row;
   }
 
-  function bindDropTarget(sectionEl, targetFolderId) {
+  function bindDropTarget(sectionEl, targetFolderId, allowFolderReorder = false) {
     sectionEl.addEventListener('dragover', (e) => {
+      if (allowFolderReorder && state.dragFolderId && targetFolderId && state.dragFolderId !== targetFolderId) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        const rect = typeof sectionEl.getBoundingClientRect === 'function'
+          ? sectionEl.getBoundingClientRect()
+          : { top: 0, height: 40 };
+        const pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+        sectionEl.removeAttribute('data-drop-over');
+        sectionEl.setAttribute('data-drop-pos', pos);
+        return;
+      }
       if (!state.dragConvKey) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      sectionEl.removeAttribute('data-drop-pos');
       sectionEl.setAttribute('data-drop-over', 'true');
     });
     sectionEl.addEventListener('dragleave', (e) => {
       if (!sectionEl.contains(e.relatedTarget)) {
         sectionEl.removeAttribute('data-drop-over');
+        sectionEl.removeAttribute('data-drop-pos');
       }
     });
     sectionEl.addEventListener('drop', (e) => {
+      const draggedFolder = state.dragFolderId || (e.dataTransfer && e.dataTransfer.getData('application/x-gemini-folder'));
+      if (allowFolderReorder && draggedFolder && targetFolderId) {
+        e.preventDefault();
+        e.stopPropagation();
+        const pos = sectionEl.getAttribute('data-drop-pos') || 'before';
+        state.dragFolderId = null;
+        clearDragIndicators();
+        moveFolderRelative(draggedFolder, targetFolderId, pos);
+        return;
+      }
+      const key = state.dragConvKey || (e.dataTransfer && (e.dataTransfer.getData('application/x-gemini-conv') || e.dataTransfer.getData('text/plain')));
+      if (!key) return;
       e.preventDefault();
-      sectionEl.removeAttribute('data-drop-over');
-      const key = state.dragConvKey || (e.dataTransfer && e.dataTransfer.getData('text/plain'));
+      e.stopPropagation();
       state.dragConvKey = null;
-      if (key) assignConversationFolder(key, targetFolderId);
+      clearDragIndicators();
+      assignConversationFolder(key, targetFolderId);
     });
   }
 
-  function buildSection({ id, name, color, icon, collapsed, items, folders, onToggle, headTools, dropFolderId }) {
+  function buildSection({ id, name, color, icon, collapsed, items, folders, onToggle, headTools, dropFolderId, draggableFolder = false }) {
     const sec = el('section', 'section');
     sec.setAttribute('data-collapsed', String(Boolean(collapsed)));
     if (id) sec.setAttribute('data-folder-section', id);
-    if (dropFolderId !== undefined) bindDropTarget(sec, dropFolderId);
+    if (draggableFolder) sec.setAttribute('data-user-folder', 'true');
+    if (dropFolderId !== undefined) bindDropTarget(sec, dropFolderId, draggableFolder);
 
     const head = el('div', 'sec-head');
+    if (draggableFolder && id) {
+      head.draggable = true;
+      head.addEventListener('dragstart', (e) => {
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button, input')) {
+          e.preventDefault();
+          return;
+        }
+        e.stopPropagation();
+        state.dragConvKey = null;
+        state.dragFolderId = id;
+        sec.setAttribute('data-dragging-folder', 'true');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('application/x-gemini-folder', id);
+        }
+      });
+      head.addEventListener('dragend', () => {
+        state.dragFolderId = null;
+        clearDragIndicators();
+      });
+      const grip = el('span', 'sec-grip');
+      grip.title = '拖动调整分区顺序';
+      grip.appendChild(iconSvg('grip', 11));
+      head.appendChild(grip);
+    }
     const chev = el('span', 'sec-chev');
     chev.appendChild(iconSvg('chevronDown', 12));
     head.appendChild(chev);
@@ -3459,7 +4383,7 @@
   function renderSpacesContent() {
     if (!ui) return;
     const acc = state.accountData;
-    const folders = [...acc.folders].sort((a, b) => a.order - b.order);
+    const folders = getSortedFolders(acc, state.visits);
     const allConvs = Object.values(acc.conversations).sort((a, b) => {
       const va = Math.max(state.visits[a.key] || 0, a.updatedAt || 0);
       const vb = Math.max(state.visits[b.key] || 0, b.updatedAt || 0);
@@ -3580,6 +4504,23 @@
       );
     }
 
+    if (folders.length > 0) {
+      const sortMode = normalizeFolderSortMode(acc.folderSortMode);
+      const bar = el('div', 'folders-bar');
+      bar.appendChild(el('span', 'folders-bar-title', `分区 (${folders.length})`));
+      const sortPill = el('button', 'sort-pill');
+      sortPill.type = 'button';
+      sortPill.setAttribute('data-mode', sortMode);
+      sortPill.title = sortMode === 'recent'
+        ? '当前按最近触发排序；拖动分区可改顺序，点击切换手动排序'
+        : '当前为手动排序；拖动分区可调整顺序，点击恢复按最近触发排序';
+      sortPill.appendChild(iconSvg(sortMode === 'recent' ? 'clock' : 'sortManual', 11));
+      sortPill.appendChild(el('span', '', sortMode === 'recent' ? '最近触发' : '手动排序'));
+      sortPill.addEventListener('click', toggleFolderSortMode);
+      bar.appendChild(sortPill);
+      ui.spacesDynamic.appendChild(bar);
+    }
+
     folders.forEach((f, idx) => {
       const folderMatched = q && f.name.toLowerCase().includes(q);
       const items = allConvs.filter(
@@ -3634,6 +4575,7 @@
           folders,
           headTools: tools,
           dropFolderId: f.id,
+          draggableFolder: true,
           onToggle: () => toggleFolderCollapsed(f.id),
         })
       );
@@ -3674,6 +4616,18 @@
     ui.shell.setAttribute('data-open', String(state.drawerOpen));
     ui.shell.setAttribute('data-tab', state.activeTab);
     ui.shell.setAttribute('data-side', state.handlePos.side);
+    const fontPreset = getFontPreset(state.fontScale);
+    const fontIdx = FONT_PRESETS.indexOf(fontPreset);
+    ui.shell.setAttribute('data-font-scale', fontPreset.key);
+    ui.shell.style.setProperty('--fs', String(fontPreset.scale));
+    ui.fontSeg.style.setProperty('--idx', String(Math.max(0, fontIdx)));
+    ui.fontSub.textContent = `当前：${fontPreset.label}（${Math.round(fontPreset.scale * 100)}%，跨标签页同步）`;
+    ui.fontQuickBtn.title = `抽屉字体：${fontPreset.label}（点击切换）`;
+    for (const [k, btn] of ui.fontBtns.entries()) {
+      const active = k === fontPreset.key;
+      btn.setAttribute('data-active', String(active));
+      btn.setAttribute('aria-checked', String(active));
+    }
 
     ui.handleCount.textContent = state.approvedCount > 0 ? String(state.approvedCount) : '';
     ui.handle.classList.toggle('has-count', state.approvedCount > 0);
@@ -3710,6 +4664,17 @@
       unsupported: '当前环境不支持',
     };
     ui.swAudio.subEl.textContent = audioLabels[state.audioState] || audioLabels.off;
+    ui.swAutoTask.sw.setAttribute('aria-checked', String(state.autoTaskMode));
+    const taskLabels = {
+      idle: '进入新对话页时自动选择任务模式（可自定义匹配词）',
+      pending: '正在等待页面工具栏就绪…',
+      active: '本轮新对话已启用任务模式',
+      not_found: '未匹配到按钮，可在下方修改匹配名称后试运行',
+    };
+    ui.swAutoTask.subEl.textContent = state.autoTaskMode
+      ? (taskLabels[state.taskModeStatus] || taskLabels.idle)
+      : '开启后，新建空白对话时自动切换任务模式';
+    ui.taskKwRow.hidden = !state.autoTaskMode;
     ui.swHover.sw.setAttribute('aria-checked', String(state.hoverOpen));
     ui.swDebug.sw.setAttribute('aria-checked', String(state.debug));
 
@@ -3751,7 +4716,9 @@
       .map((c) => `${c.key}:${c.folderId}:${c.pinned ? 1 : 0}:${c.alias}:${c.title}:${c.missing ? 1 : 0}`)
       .sort()
       .join('|');
-    return `${state.accountKey}#${state.currentConv ? state.currentConv.key : ''}#${state.activeTab}#${state.history.length}#${peers}#${fSig}#${cSig}`;
+    const sortMode = normalizeFolderSortMode(state.accountData.folderSortMode);
+    const fOrder = getSortedFolders(state.accountData, state.visits).map((f) => f.id).join(',');
+    return `${state.accountKey}#${state.currentConv ? state.currentConv.key : ''}#${state.activeTab}#${sortMode}#${fOrder}#${state.history.length}#${peers}#${fSig}#${cSig}`;
   }
 
   function renderUI() {
@@ -3882,6 +4849,24 @@
     else if (key === STORAGE_KEYS.hoverOpen) {
       state.hoverOpen = Boolean(value);
       renderDynamicUI();
+    } else if (key === STORAGE_KEYS.fontScale) {
+      setFontScale(value, { save: false, toast: false });
+    } else if (key === STORAGE_KEYS.autoTaskMode) {
+      state.autoTaskMode = Boolean(value);
+      if (!state.autoTaskMode) {
+        clearTaskModeTimers();
+        state.taskModeStatus = 'idle';
+      }
+      registerMenus();
+      renderDynamicUI();
+    } else if (key === STORAGE_KEYS.taskModeKeywords) {
+      saveTaskModeKeywords(value, { save: false, toast: false });
+    } else if (key === STORAGE_KEYS.visits) {
+      const visits = value && typeof value === 'object' ? value : readVisitsStore();
+      state.visits = visits[state.accountKey] && typeof visits[state.accountKey] === 'object'
+        ? visits[state.accountKey]
+        : {};
+      if (state.drawerOpen && state.activeTab === 'spaces') renderUI();
     } else if (key === STORAGE_KEYS.spaces) {
       const store = normalizeStore(value);
       state.accountData = store.accounts[state.accountKey]
@@ -3900,7 +4885,11 @@
         STORAGE_KEYS.keepAliveRender,
         STORAGE_KEYS.audioKeepAlive,
         STORAGE_KEYS.hoverOpen,
+        STORAGE_KEYS.fontScale,
+        STORAGE_KEYS.autoTaskMode,
+        STORAGE_KEYS.taskModeKeywords,
         STORAGE_KEYS.spaces,
+        STORAGE_KEYS.visits,
       ]) {
         try {
           GM_addValueChangeListener(key, (_n, _o, newVal, remote) => {
@@ -3965,6 +4954,7 @@
         `当前标签页：${state.tabPaused ? '已暂停（点击恢复）' : '运行中（点击暂停）'}`,
         toggleTabPaused
       ),
+      GM_registerMenuCommand(`新对话自动任务模式：${state.autoTaskMode ? '开' : '关'}`, toggleAutoTaskMode),
       GM_registerMenuCommand(`后台渲染保活：${state.keepAliveRender ? '开' : '关'}`, toggleKeepAliveRender),
       GM_registerMenuCommand(`潜在风险卡片：${state.allowUnsafe ? '允许' : '跳过'}`, toggleAllowUnsafe)
     );
@@ -4041,6 +5031,9 @@
     const onWake = () => {
       handoffRafQueueToNative();
       if (window.location.href !== lastHref) handleRouteChange();
+      if (state.autoTaskMode && isNewChatRoute() && state.taskModeStatus === 'not_found') {
+        triggerNewChatTaskMode('focus-retry', 250);
+      }
       if (isEffectivelyEnabled()) scheduleScan(true);
     };
     window.addEventListener('focus', onWake);
@@ -4054,6 +5047,7 @@
     });
     window.addEventListener('pagehide', () => {
       stopHeartbeat();
+      clearTaskModeTimers();
       releaseKeepAliveLock();
       broadcastBye();
     });
@@ -4076,8 +5070,12 @@
       ensureAudioKeepAlive(false);
       bindAudioUnlockGesture();
     }
+    bindNewChatClickListener();
     ensureCurrentConversationTracked();
     syncSidebarConversations();
+    if (state.autoTaskMode && isNewChatRoute()) {
+      triggerNewChatTaskMode('init', 480);
+    }
     window.setTimeout(() => {
       refreshAccountContext();
       ensureCurrentConversationTracked();
