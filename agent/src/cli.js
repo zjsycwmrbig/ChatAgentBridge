@@ -34,6 +34,7 @@ try {
 const hasPython3 =
   process.platform !== 'win32' &&
   spawnSync('python3', ['--version'], { stdio: 'ignore' }).status === 0;
+const REPOSITORY_URL = 'https://github.com/zjsycwmrbig/ChatAgentBridge.git';
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -89,6 +90,49 @@ function buildMcpClientConfig(mcpUrl, token) {
     null,
     2
   );
+}
+
+function quoteShellArg(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function buildInvitePrompt({ relay, registerKey, repositoryUrl = REPOSITORY_URL }) {
+  const normalizedRelay = normalizeRelayUrl(relay);
+  const key = String(registerKey || '').trim();
+  if (!key) throw new Error('注册密钥不能为空');
+
+  return `请帮我安装并启动 ChatAgentBridge，然后把生成的临时接入信息发给我。
+
+项目地址：
+${repositoryUrl}
+
+我们的公网中转站：
+${normalizedRelay}
+
+中转站注册密钥：
+${key}
+
+请完成以下操作：
+
+1. 确认本机已安装 Node.js 18+、npm 和 git；缺少 Node.js 时使用当前系统合适的官方安装方式。
+2. 克隆并安装：
+
+   git clone ${repositoryUrl}
+   cd ChatAgentBridge
+   ./install.sh
+
+3. 配置中转站和注册密钥：
+
+   chat-agent relay ${quoteShellArg(normalizedRelay)}
+   printf '%s' ${quoteShellArg(key)} | chat-agent key set
+
+4. 进入我准备共享的项目根目录，运行并保持以下命令在线：
+
+   chat-agent
+
+5. 安装成功后，请把终端中完整的“ChatAgentBridge 接入信息”原样发给我，至少包含 MCP 端点和临时鉴权方式。不要把注册密钥提交到 Git，也不要在回复中重复注册密钥。
+
+如果你无法写入系统剪贴板，请直接从终端复制接入信息发给我。`;
 }
 
 function collectRepoSummary(cwd, options = {}) {
@@ -753,6 +797,10 @@ function printUsage() {
   chat-agent prompt set <文件>      从文件导入提示词模板
   chat-agent prompt reset           恢复默认提示词
 
+推荐给他人:
+  chat-agent invite                 生成并复制给对方 AI 的安装提示词
+  chat-agent invite --no-copy       只显示，不写入剪贴板
+
 可用变量:
   {{relay}} {{mcpUrl}} {{fileBaseUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}} {{repoSummary}}
 
@@ -846,6 +894,37 @@ async function runKeyCommand(positionals) {
   console.log(`注册密钥已保存: ${getConfigPath()}`);
 }
 
+function runInviteCommand(args) {
+  const relay = getConfiguredRelay();
+  const registerKey = getConfiguredKey();
+  if (!registerKey) {
+    throw new Error("尚未设置注册密钥。请先执行: printf '%s' '<REGISTER_KEY>' | chat-agent key set");
+  }
+
+  const prompt = buildInvitePrompt({ relay, registerKey });
+  const shouldCopy = args['no-copy'] !== 'true';
+  const clipboardResult = shouldCopy
+    ? copyTextToClipboard(prompt, {
+        mode: normalizeClipboardMode(args.clipboard ?? process.env.CHAT_AGENT_CLIPBOARD),
+      })
+    : null;
+
+  console.log(prompt);
+  console.log('');
+  console.log('注意：这段提示词包含中转站注册密钥，只发送给可信的人。');
+  if (!shouldCopy) {
+    console.log('剪贴板写入已关闭。');
+  } else if (!clipboardResult) {
+    console.log('自动复制失败，请手动复制上面的提示词。');
+  } else if (clipboardResult.verified === false) {
+    console.log(
+      `已通过终端发送到剪贴板 (${clipboardResult.tool}，需终端支持 OSC 52)。`
+    );
+  } else {
+    console.log(`邀请提示词已复制到剪贴板 (${clipboardResult.tool})。`);
+  }
+}
+
 function openPromptEditor() {
   const promptInfo = readPromptTemplate();
   if (promptInfo.source === 'default') {
@@ -926,6 +1005,13 @@ if (require.main === module) {
   } else if (command === 'prompt') {
     try {
       runPromptCommand(args._);
+    } catch (err) {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    }
+  } else if (command === 'invite') {
+    try {
+      runInviteCommand(args);
     } catch (err) {
       console.error(`[agent] ${err.message}`);
       process.exit(1);
@@ -1080,6 +1166,7 @@ if (require.main === module) {
 module.exports = {
   startAgent,
   buildAgentPrompt,
+  buildInvitePrompt,
   buildMcpClientConfig,
   buildOsc52Sequence,
   collectRepoSummary,

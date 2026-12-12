@@ -62,6 +62,23 @@ chat-agent relay https://relay.example.com
 printf '%s' '<REGISTER_KEY>' | chat-agent key set
 ```
 
+## 邀请他人安装
+
+配置好中转站和注册密钥后，可以生成一份直接发给对方 AI 的安装任务：
+
+```bash
+chat-agent invite
+```
+
+命令会读取当前中转站地址和注册密钥，生成安装、配置、启动步骤，把目标项目目录的 MCP 接入信息返回给你，并自动复制完整提示词到剪贴板。保存到文件或关闭复制时可使用：
+
+```bash
+chat-agent invite --no-copy > invite.txt
+chat-agent invite --clipboard osc52
+```
+
+邀请提示词包含中转站注册密钥，只应发送给可信的人。拿到密钥的人可以向你的中转站注册新的主机隧道；临时 `rt_` 接入密钥仍由每次 `chat-agent` 启动单独生成，并在该进程退出时失效。修改中转站的 `REGISTER_KEY` 后，所有邀请过的主机都需要重新配置。
+
 ## 日常使用
 
 在要共享的项目目录中运行：

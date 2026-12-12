@@ -9,7 +9,7 @@ const path = require('path');
 const zlib = require('zlib');
 
 const { createRelayServer } = require('../relay/src/server');
-const { startAgent } = require('../agent/src/cli');
+const { buildInvitePrompt, startAgent } = require('../agent/src/cli');
 const { FRAME_TYPE, decodeFrame, encodeFrame } = require('../relay/src/frame');
 const WebSocket = require('../relay/node_modules/ws');
 
@@ -119,6 +119,14 @@ async function run() {
     assert.ok(infoA.prompt.includes(tmpDirA));
     assert.ok(infoA.prompt.includes('host_info'));
     assert.ok(!infoA.prompt.includes('建议这样开始'));
+    const invitePrompt = buildInvitePrompt({
+      relay: 'https://relay.example.com',
+      registerKey: 'test-register-secret',
+    });
+    assert.ok(invitePrompt.includes('https://github.com/zjsycwmrbig/ChatAgentBridge.git'));
+    assert.ok(invitePrompt.includes('chat-agent relay'));
+    assert.ok(invitePrompt.includes('chat-agent key set'));
+    assert.ok(invitePrompt.includes('完整的“ChatAgentBridge 接入信息”'));
 
     const agentC = startAgent({ relay: baseUrl, key: 'test-register-secret', cwd: tmpDirC, silent: true });
     await assert.rejects(() => agentC.ready, 'Third tunnel should be rejected when MAX_TUNNELS=2');
