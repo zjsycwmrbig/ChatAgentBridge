@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Auto-Allow & Spaces
 // @namespace    https://gemini.google.com/
-// @version      2.1.0
-// @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区默认按最近触发排序并支持拖拽调序、新建对话自动进入任务模式与多标签页后台自动允许。
+// @version      2.2.0
+// @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
 // @noframes
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.1.0';
+  const VERSION = '2.2.0';
   const LOG_PREFIX = '[Gemini Helper]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -39,6 +39,88 @@
   const TASK_MODE_DENY_RE = /(临时|臨時|temporary|定时|定時|scheduled|删除|刪除|delete|deep\s*research|canvas|veo|imagen|music|video|guided\s*learning|引导式学习)/i;
   const REMOVE_CHIP_RE = /(移除|取消|关闭|deselect|remove|clear|turn\s*off|exit)/i;
 
+  const SIDEBAR_STATUS_INTERVAL_MS = 1600;
+  const SWITCH_DWELL_MS = 2200;
+  const SWITCH_WAITING_COOLDOWN_MS = 6000;
+  const SWITCH_NO_BANNER_COOLDOWN_MS = 45000;
+  const SWITCH_RUNNING_COOLDOWN_MS = 14000;
+  const SWITCH_USER_IDLE_MS = 5000;
+  const SWITCH_CLAIM_TTL_MS = 6500;
+  const SWITCH_CLAIM_KEY = 'gemini_helper_switch_claim_v1';
+
+  const SIDEBAR_WAITING_RE = /(等待|待确认|待確認|需要确认|需要確認|需确认|需確認|須確認|须确认|需要你|待处理|待處理|待审批|待批准|須核准|需核准|須輸入|需輸入|须输入|需输入|需要輸入|需要输入|輸入內容|输入内容|等待輸入|等待输入|action[-_\s]*required|requires?[-_\s]*(input|approval|confirmation|action)|needs?[-_\s]*(your[-_\s]*)?(attention|input|approval|confirmation|action)|waiting|awaiting|approval|confirm[-_\s]*(required|needed|action|banner)|paused[-_\s]*(for|waiting)|permission|input[-_\s]*(needed|required)|unread[-_\s]*dot|attention[-_\s]*dot|alert[-_\s]*dot|status[-_\s]*(waiting|attention|warning|alert|action))/i;
+  const SIDEBAR_RUNNING_RE = /(spinner|loader|loading|progress[-_]?(ring|circle|bar|spinner|icon)?|generating|running|thinking|working|in[-_\s]?progress|streaming|executing|运行中|運行中|执行中|執行中|生成中|思考中|处理中|處理中|进行中|進行中|正在)/i;
+  const SIDEBAR_COMPLETED_RE = /(^|\b)(completed|complete|finished|succeeded|success|done)(\b|$)|已完成|完成/i;
+  const SIDEBAR_WAITING_ICONS = new Set([
+    'flag',
+    'outlined_flag',
+    'tour',
+    'notifications',
+    'notifications_active',
+    'notification_important',
+    'error',
+    'error_outline',
+    'warning',
+    'warning_amber',
+    'priority_high',
+    'help_outline',
+    'pan_tool',
+    'front_hand',
+    'pending_actions',
+    'touch_app',
+    'rule',
+    'approval',
+    'gpp_maybe',
+    'feedback',
+    'pause_circle',
+    'pause_circle_outline',
+    'mark_chat_unread',
+  ]);
+  const SIDEBAR_RUNNING_ICONS = new Set([
+    'progress_activity',
+    'autorenew',
+    'sync',
+    'hourglass_top',
+    'hourglass_bottom',
+    'hourglass_empty',
+    'pending',
+    'motion_photos_on',
+    'cycle',
+  ]);
+  const SIDEBAR_IGNORED_ICONS = new Set([
+    'more_vert',
+    'more_horiz',
+    'push_pin',
+    'keep',
+    'keep_off',
+    'drag_indicator',
+    'chat_bubble',
+    'chat_bubble_outline',
+    'edit',
+    'delete',
+    'check',
+    'check_circle',
+    'check_circle_outline',
+    'task_alt',
+    'done',
+    'done_all',
+    'verified',
+  ]);
+  const SIDEBAR_IGNORED_RE = /(actions[-_]?menu|more[-_]?options|more[-_]?vert|more[-_]?horiz|menu[-_]?button|conversation[-_]?actions|push[-_]?pin|pin[-_]?button|pin[-_]?icon|更多选项|更多選項|more options|options menu)/i;
+
+  const STALL_PRESETS = [30, 45, 60];
+  const STALL_MIN_SEC = 15;
+  const STALL_MAX_SEC = 60;
+  const STALL_DEFAULT_SEC = 60;
+  const STALL_COUNTDOWN_SEC = 5;
+  const STALL_CHECK_INTERVAL_MS = 1000;
+  const STALL_RELOAD_MAX = 3;
+  const STALL_RELOAD_WINDOW_MS = 10 * 60 * 1000;
+  const STALL_SLEEP_JUMP_MS = 20 * 1000;
+  const STALL_WAKE_GRACE_MS = 10 * 1000;
+  const STOP_BUTTON_RE = /(停止|stop|cancel\s*response|取消生成|取消回答)/i;
+  const TIMER_NOISE_RE = /\b\d{1,2}:\d{2}\b|\d+\s*(?:毫秒|分钟|分鐘|秒|分|(?:ms|secs?|seconds?|mins?|minutes?|s|m)\b)/gi;
+
   // 沿用 1.x 自动允许存储键，平滑升级不丢设置
   const STORAGE_KEYS = {
     enabled: 'gemini_auto_allow_enabled',
@@ -50,6 +132,11 @@
     fontScale: 'gemini_helper_font_scale',
     autoTaskMode: 'gemini_helper_auto_task_mode',
     taskModeKeywords: 'gemini_helper_task_mode_keywords',
+    autoSwitchWaiting: 'gemini_helper_auto_switch_waiting',
+    pollRunningChats: 'gemini_helper_poll_running_chats',
+    switchStatusRule: 'gemini_helper_switch_status_rule',
+    autoReloadStalled: 'gemini_helper_auto_reload_stalled',
+    stallThresholdSec: 'gemini_helper_stall_threshold_sec',
     handlePos: 'gemini_helper_handle_pos',
     spaces: 'gemini_ws_spaces_v1',
     visits: 'gemini_ws_visits_v1',
@@ -60,6 +147,8 @@
     pinnedDrawer: 'gemini_helper_drawer_pinned',
     activeTab: 'gemini_helper_active_tab',
     pendingNav: 'gemini_helper_pending_nav',
+    stallGuard: 'gemini_helper_stall_reload_guard_v1',
+    lastReload: 'gemini_helper_stall_last_reload_v1',
   };
 
   const FOLDER_COLORS = [
@@ -346,6 +435,34 @@
 
   function isNewChatRoute(pathname = window.location.pathname) {
     return /^(\/u\/\d+)?\/app\/?$/.test(pathname || '');
+  }
+
+  function clampStallSec(val) {
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n) || n <= 0) return STALL_DEFAULT_SEC;
+    return Math.min(STALL_MAX_SEC, Math.max(STALL_MIN_SEC, n));
+  }
+
+  function loadStallThresholdSec() {
+    return clampStallSec(loadRaw(STORAGE_KEYS.stallThresholdSec, STALL_DEFAULT_SEC));
+  }
+
+  function loadSwitchStatusRule() {
+    const raw = loadRaw(STORAGE_KEYS.switchStatusRule, '');
+    return typeof raw === 'string' ? raw.trim() : '';
+  }
+
+  function parseSwitchStatusRule(rawText) {
+    const text = typeof rawText === 'string' ? rawText.trim() : '';
+    if (!text) return [];
+    return text
+      .split(/[,，\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((item) => {
+        const isSelector = /^[.#\[]/.test(item) || /^[a-z0-9_-]+[.#\[]/i.test(item);
+        return { raw: item, isSelector, lower: item.toLowerCase() };
+      });
   }
 
   function loadHandlePos() {
@@ -754,6 +871,19 @@
     autoTaskMode: loadBool(STORAGE_KEYS.autoTaskMode, false),
     taskModeKeywords: loadTaskModeKeywordsRaw(),
     taskModeStatus: 'idle', // 'idle' | 'pending' | 'active' | 'not_found'
+    autoSwitchWaiting: loadBool(STORAGE_KEYS.autoSwitchWaiting, true),
+    pollRunningChats: loadBool(STORAGE_KEYS.pollRunningChats, true),
+    switchStatusRule: loadSwitchStatusRule(),
+    sidebarStatuses: new Map(), // convKey -> { status: 'waiting'|'running', reason, title }
+    waitingCount: 0,
+    runningCount: 0,
+    lastAutoSwitchTitle: '',
+    autoReloadStalled: loadBool(STORAGE_KEYS.autoReloadStalled, true),
+    stallThresholdSec: loadStallThresholdSec(),
+    stallStatus: 'idle', // 'idle' | 'running' | 'countdown' | 'waiting_user' | 'offline' | 'draft' | 'breaker'
+    stallElapsedSec: 0,
+    stallCountdownSec: 0,
+    stallReloadCount: 0,
     handlePos: loadHandlePos(),
     tabPaused: loadSession(SESSION_KEYS.tabPaused, 'false') === 'true',
     drawerPinned: loadSession(SESSION_KEYS.pinnedDrawer, 'false') === 'true',
@@ -806,6 +936,8 @@
   let scanMicrotaskQueued = false;
   let lastScanTickAt = 0;
   let lastSidebarTickAt = 0;
+  let lastSidebarStatusTickAt = 0;
+  let lastStallTickAt = 0;
   let lastPresenceAt = 0;
   let lastHref = window.location.href;
   let nextRafId = 1;
@@ -1097,6 +1229,20 @@
     if (now - lastScanTickAt >= CONFIG.scanIntervalMs) {
       lastScanTickAt = now;
       scanBanners();
+    }
+    if (now - lastSidebarStatusTickAt >= SIDEBAR_STATUS_INTERVAL_MS) {
+      lastSidebarStatusTickAt = now;
+      if (state.autoSwitchWaiting || state.autoReloadStalled || state.drawerOpen) {
+        refreshSidebarStatuses();
+      }
+      if (state.autoSwitchWaiting && isEffectivelyEnabled()) {
+        checkSidebarAutoSwitch(now);
+      }
+    }
+    if (now - lastStallTickAt >= STALL_CHECK_INTERVAL_MS) {
+      const jump = lastStallTickAt > 0 ? now - lastStallTickAt : 0;
+      lastStallTickAt = now;
+      checkStallWatchdog(now, jump);
     }
     if (now - lastSidebarTickAt >= CONFIG.sidebarScanIntervalMs) {
       lastSidebarTickAt = now;
@@ -1452,6 +1598,8 @@
     if (current.attempts === 1) {
       state.approvedCount += 1;
       if (state.currentConv) recordVisit(state.currentConv.key, { broadcast: true, render: false });
+      notifyAutoSwitchApproved();
+      noteStallProgress('allow-click');
       pushHistory('allow', info.title, `点击“${label}”`, hidden);
       triggerEdgeFlash(`已允许 · ${info.title || label}`);
     }
@@ -1855,6 +2003,839 @@
     }, true);
   }
 
+  // ===== 7.6 侧栏右侧状态检测与多对话自动切换 =====
+
+  let lastUserActivityAt = 0;
+  let lastAutoSwitchAt = 0;
+  let activeSwitchTarget = null; // { key, at, clicked }
+  const switchCooldowns = new Map(); // convKey -> { at, clicked, status }
+
+  function markUserActivity() {
+    lastUserActivityAt = Date.now();
+  }
+
+  function notifyAutoSwitchApproved() {
+    if (!activeSwitchTarget || !state.currentConv) return;
+    if (activeSwitchTarget.key === state.currentConv.key) {
+      activeSwitchTarget.clicked = true;
+      activeSwitchTarget.at = Date.now();
+      switchCooldowns.set(activeSwitchTarget.key, {
+        at: Date.now(),
+        clicked: true,
+        status: 'waiting',
+      });
+    }
+  }
+
+  function isVisuallyRendered(node) {
+    if (!node || !node.isConnected || node.hidden) return false;
+    try {
+      const st = window.getComputedStyle(node);
+      if (!st) return true;
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const op = parseFloat(st.opacity);
+      if (Number.isFinite(op) && op <= 0.05) return false;
+    } catch {}
+    return true;
+  }
+
+  function getMatIconToken(node) {
+    if (!node || !node.getAttribute) return '';
+    const attr = node.getAttribute('data-mat-icon-name') || node.getAttribute('fonticon') || '';
+    if (attr) return normalizeText(attr).toLowerCase();
+    const tag = String(node.tagName || '').toLowerCase();
+    if (tag === 'mat-icon' || tag.includes('icon')) {
+      const txt = normalizeText(node.textContent).toLowerCase();
+      if (txt && txt.length <= 32 && /^[a-z0-9_]+$/.test(txt)) return txt;
+    }
+    return '';
+  }
+
+  function isSidebarIgnoredNode(node, rowRoot) {
+    let cur = node;
+    while (cur && cur !== rowRoot) {
+      const tag = String(cur.tagName || '').toLowerCase();
+      if (cur.getAttribute) {
+        if (cur.getAttribute('aria-haspopup') === 'menu') return true;
+        const meta = `${cur.getAttribute('data-test-id') || ''} ${cur.getAttribute('aria-label') || ''} ${cur.getAttribute('title') || ''} ${typeof cur.className === 'string' ? cur.className : ''}`;
+        if (SIDEBAR_IGNORED_RE.test(meta)) return true;
+      }
+      const iconTok = getMatIconToken(cur);
+      if (iconTok && SIDEBAR_IGNORED_ICONS.has(iconTok)) return true;
+      if (tag === 'button' && typeof cur.querySelector === 'function') {
+        const ic = cur.querySelector('mat-icon');
+        const tok = getMatIconToken(ic);
+        if (tok && SIDEBAR_IGNORED_ICONS.has(tok)) return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isSaturatedDotColor(colorStr) {
+    if (!colorStr || typeof colorStr !== 'string') return false;
+    const m = colorStr.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*[,/]\s*([0-9.]+))?\s*\)/i);
+    if (!m) return false;
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    const a = m[4] !== undefined ? Number(m[4]) : 1;
+    if (!Number.isFinite(a) || a < 0.45) return false;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    return max - min >= 36;
+  }
+
+  function isRightSideSmallDot(node, rowRect) {
+    if (!rowRect || rowRect.width < 80 || typeof node.getBoundingClientRect !== 'function') return false;
+    if (normalizeText(node.textContent).length > 2) return false;
+    const rect = node.getBoundingClientRect();
+    if (!rect || rect.width < 4 || rect.width > 14 || rect.height < 4 || rect.height > 14) return false;
+    if (Math.abs(rect.width - rect.height) > 3) return false;
+    if (rect.left < rowRect.left + rowRect.width * 0.55) return false;
+    try {
+      const st = window.getComputedStyle(node);
+      if (!st) return false;
+      const br = String(st.borderRadius || '');
+      const isRound = br.includes('%')
+        ? parseFloat(br) >= 45
+        : parseFloat(br) >= Math.min(rect.width, rect.height) / 2 - 0.8;
+      if (!isRound) return false;
+      return isSaturatedDotColor(st.backgroundColor);
+    } catch {
+      return false;
+    }
+  }
+
+  function getNodeClassString(node) {
+    if (!node) return '';
+    if (typeof node.className === 'string') return node.className;
+    return node.getAttribute ? String(node.getAttribute('class') || '') : '';
+  }
+
+  function getNodeTooltipString(node) {
+    if (!node || !node.getAttribute) return '';
+    const parts = [
+      node.getAttribute('title') || '',
+      node.getAttribute('mattooltip') || '',
+      node.getAttribute('gemtooltip') || '',
+      node.getAttribute('data-tooltip') || '',
+    ];
+    const descId = node.getAttribute('aria-describedby');
+    if (descId && typeof document.getElementById === 'function') {
+      for (const id of String(descId).trim().split(/\s+/)) {
+        if (!id) continue;
+        const tipNode = document.getElementById(id);
+        const txt = tipNode ? normalizeText(tipNode.textContent) : '';
+        if (txt && txt.length <= 80) parts.push(txt);
+      }
+    }
+    return parts.filter(Boolean).join(' ');
+  }
+
+  function hasTrailingStatusSlot(el) {
+    return Boolean(
+      el &&
+      typeof el.querySelector === 'function' &&
+      el.querySelector('.trailing-slot-content, remy-goal-status-badge')
+    );
+  }
+
+  function isSingleConvRow(el) {
+    if (!el || isElementInsideHelper(el) || typeof el.querySelectorAll !== 'function') return false;
+    const tag = String(el.tagName || '').toLowerCase();
+    if (tag === 'nav' || tag === 'aside' || tag === 'bard-sidenav' || tag === 'bard-sidenav-content' || tag === 'main' || tag === 'body' || tag === 'html') {
+      return false;
+    }
+    return el.querySelectorAll('a[href*="/app/"], a[href*="/gem/"]').length === 1;
+  }
+
+  function getSidebarRowContainer(link) {
+    const sel = 'div.conversation-items-container, [data-test-id="conversation-item"], [data-test-id="conversation"], li, [role="listitem"], .conversation-item';
+    const candidate = typeof link.closest === 'function' ? link.closest(sel) : null;
+    let base = (candidate && isSingleConvRow(candidate)) ? candidate : null;
+    if (!base && isSingleConvRow(link.parentElement)) {
+      base = link.parentElement;
+    }
+    if (hasTrailingStatusSlot(base || link)) return base || link;
+
+    // 兼容 Angular 将 .trailing-slot-content / remy-goal-status-badge 放在 <a> 外层兄弟容器的场景
+    let cur = (base || link).parentElement;
+    for (let depth = 0; depth < 4 && cur; depth++) {
+      if (!isSingleConvRow(cur)) break;
+      if (hasTrailingStatusSlot(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return base || link;
+  }
+
+  function isNodeRunningIndicator(node, tag, role, meta, iconTok, isTitleNode, rowRect) {
+    if (
+      role === 'progressbar' ||
+      tag === 'mat-spinner' ||
+      tag === 'mat-progress-spinner' ||
+      tag === 'mat-progress-bar' ||
+      tag === 'lottie-player' ||
+      tag.includes('spinner') ||
+      tag.includes('progress-bar') ||
+      tag.includes('progress-ring') ||
+      (node.getAttribute && node.getAttribute('aria-busy') === 'true')
+    ) {
+      return tag || role || 'busy';
+    }
+    if (iconTok && SIDEBAR_RUNNING_ICONS.has(iconTok)) return `icon:${iconTok}`;
+    if (meta && SIDEBAR_RUNNING_RE.test(meta)) return 'meta-running';
+    if (
+      !isTitleNode &&
+      rowRect &&
+      rowRect.width >= 80 &&
+      typeof node.getBoundingClientRect === 'function' &&
+      node.getBoundingClientRect().left >= rowRect.left + rowRect.width * 0.55
+    ) {
+      try {
+        const st = window.getComputedStyle(node);
+        if (st && st.animationName && st.animationName !== 'none') return 'right-anim';
+      } catch {}
+    }
+    return '';
+  }
+
+  function classifyRemyGoalBadges(row) {
+    if (typeof row.querySelectorAll !== 'function') return null;
+    const badges = row.querySelectorAll('remy-goal-status-badge');
+    let runningHit = null;
+    for (const badge of badges) {
+      if (!isVisuallyRendered(badge) || isSidebarIgnoredNode(badge, row)) continue;
+      const items = [badge, ...Array.from(badge.querySelectorAll('*'))];
+      let sawCompleted = false;
+      for (const node of items) {
+        if (!isVisuallyRendered(node)) continue;
+        const tag = String(node.tagName || '').toLowerCase();
+        const role = node.getAttribute ? String(node.getAttribute('role') || '').toLowerCase() : '';
+        const cls = getNodeClassString(node);
+        const aria = node.getAttribute ? String(node.getAttribute('aria-label') || '') : '';
+        const tip = getNodeTooltipString(node);
+        const iconTok = getMatIconToken(node);
+        const meta = `${aria} ${tip} ${cls} ${iconTok}`;
+
+        if (
+          /(^|\s)(needs[-_]?input|requires[-_]?input|awaiting[-_]?input|needs[-_]?approval|action[-_]?required)(\s|$)/i.test(cls) ||
+          (iconTok && SIDEBAR_WAITING_ICONS.has(iconTok)) ||
+          (meta && SIDEBAR_WAITING_RE.test(meta))
+        ) {
+          return { status: 'waiting', reason: 'remy-needs-input' };
+        }
+        const runReason = isNodeRunningIndicator(node, tag, role, meta, iconTok, false, null);
+        if (runReason && !runningHit) {
+          runningHit = { status: 'running', reason: `remy-${runReason}` };
+        } else if (!runningHit) {
+          try {
+            const st = window.getComputedStyle(node);
+            if (st && st.animationName && st.animationName !== 'none') {
+              runningHit = { status: 'running', reason: 'remy-anim' };
+            }
+          } catch {}
+        }
+        if ((iconTok && SIDEBAR_IGNORED_ICONS.has(iconTok)) || (meta && SIDEBAR_COMPLETED_RE.test(meta))) {
+          sawCompleted = true;
+        }
+      }
+      if (sawCompleted && !runningHit) continue;
+    }
+    return runningHit;
+  }
+
+  function classifySidebarRowStatus(link, row, customRules, cleanTitle) {
+    if (!row || !isVisuallyRendered(row)) return null;
+    const rowRect = typeof row.getBoundingClientRect === 'function' ? row.getBoundingClientRect() : null;
+    const titleLower = (cleanTitle || '').toLowerCase();
+
+    // 1. 用户自定义规则（选择器或关键词，最高优先级视为待确认）
+    for (const rule of customRules) {
+      if (rule.isSelector) {
+        try {
+          const hit = row.querySelector(rule.raw);
+          if (hit && isVisuallyRendered(hit) && !isSidebarIgnoredNode(hit, row)) {
+            return { status: 'waiting', reason: `custom:${rule.raw}` };
+          }
+        } catch {}
+      }
+    }
+
+    // 2. Gemini 原生任务状态徽章（remy-goal-status-badge：精确识别 needs-input / flag / 須輸入內容，避免把已完成或转圈误判为待确认）
+    const remyHit = classifyRemyGoalBadges(row);
+    if (remyHit && remyHit.status === 'waiting') return remyHit;
+
+    // 检查 link 自身 aria-label 中剔除标题后的状态后缀
+    const linkAria = normalizeText(link.getAttribute ? link.getAttribute('aria-label') : '');
+    if (linkAria) {
+      const stripped = titleLower ? linkAria.toLowerCase().replace(titleLower, ' ') : linkAria.toLowerCase();
+      for (const rule of customRules) {
+        if (!rule.isSelector && stripped.includes(rule.lower)) {
+          return { status: 'waiting', reason: `custom:${rule.raw}` };
+        }
+      }
+      if (SIDEBAR_WAITING_RE.test(stripped)) return { status: 'waiting', reason: 'link-aria' };
+      if (SIDEBAR_RUNNING_RE.test(stripped)) return { status: 'running', reason: 'link-aria' };
+    }
+
+    if (row.getAttribute && row.getAttribute('aria-busy') === 'true') {
+      return { status: 'running', reason: 'row-busy' };
+    }
+
+    let runningMatch = remyHit && remyHit.status === 'running' ? remyHit : null;
+    let weakWaitingMatch = null;
+    const nodes = row.querySelectorAll('*');
+    for (const node of nodes) {
+      if (node === link || !isVisuallyRendered(node) || isSidebarIgnoredNode(node, row)) continue;
+      const tag = String(node.tagName || '').toLowerCase();
+      const insideRemyBadge = tag === 'remy-goal-status-badge' || (typeof node.closest === 'function' && Boolean(node.closest('remy-goal-status-badge')));
+      const role = node.getAttribute ? String(node.getAttribute('role') || '').toLowerCase() : '';
+      const cls = getNodeClassString(node);
+      const dtid = node.getAttribute ? String(node.getAttribute('data-test-id') || '') : '';
+      const aria = node.getAttribute ? String(node.getAttribute('aria-label') || '') : '';
+      const tip = getNodeTooltipString(node);
+      const iconTok = getMatIconToken(node);
+
+      // 跳过纯标题节点（避免标题本身包含 "waiting" / "loading" 等字样误判）
+      const nodeText = normalizeText(node.textContent);
+      const isTitleNode = Boolean(titleLower && nodeText && nodeText.toLowerCase() === titleLower && !iconTok && role !== 'progressbar');
+
+      const meta = isTitleNode
+        ? `${dtid} ${cls}`
+        : `${dtid} ${aria} ${tip} ${cls} ${iconTok}`;
+
+      for (const rule of customRules) {
+        if (!rule.isSelector && meta.toLowerCase().includes(rule.lower)) {
+          return { status: 'waiting', reason: `custom:${rule.raw}` };
+        }
+      }
+
+      if (insideRemyBadge) continue;
+
+      if (iconTok && SIDEBAR_WAITING_ICONS.has(iconTok)) {
+        return { status: 'waiting', reason: `icon:${iconTok}` };
+      }
+      if (meta && SIDEBAR_WAITING_RE.test(meta)) {
+        return { status: 'waiting', reason: 'meta-waiting' };
+      }
+      if (!isTitleNode && isRightSideSmallDot(node, rowRect)) {
+        return { status: 'waiting', reason: 'right-dot' };
+      }
+
+      if (!runningMatch) {
+        const runReason = isNodeRunningIndicator(node, tag, role, meta, iconTok, isTitleNode, rowRect);
+        if (runReason) {
+          runningMatch = { status: 'running', reason: runReason };
+          continue;
+        }
+      }
+
+      if (!weakWaitingMatch && !isTitleNode && !(meta && SIDEBAR_COMPLETED_RE.test(meta))) {
+        const badgeMeta = `${dtid} ${cls}`.replace(/\bbadge-icon\b/gi, '');
+        if (/(unread|attention|alert|status-badge|waiting-badge|notification-badge|indicator-dot)/i.test(badgeMeta)) {
+          if (!rowRect || rowRect.width < 80 || typeof node.getBoundingClientRect !== 'function' || node.getBoundingClientRect().left >= rowRect.left + rowRect.width * 0.45) {
+            weakWaitingMatch = { status: 'waiting', reason: 'right-badge' };
+          }
+        }
+      }
+    }
+    return runningMatch || weakWaitingMatch;
+  }
+
+  function refreshSidebarStatuses() {
+    const customRules = parseSwitchStatusRule(state.switchStatusRule);
+    const links = document.querySelectorAll('a[href*="/app/"], a[href*="/gem/"]');
+    const nextMap = new Map();
+    let waiting = 0;
+    let running = 0;
+    for (const a of links) {
+      if (isElementInsideHelper(a)) continue;
+      if (typeof a.closest === 'function' && a.closest('main, model-response, user-query')) continue;
+      const info = parseConversationUrl(a.getAttribute('href'));
+      if (!info || nextMap.has(info.key)) continue;
+      const title = normalizeText(a.getAttribute('title') || a.textContent);
+      const row = getSidebarRowContainer(a);
+      const detected = classifySidebarRowStatus(a, row, customRules, title);
+      if (!detected) continue;
+      nextMap.set(info.key, { ...detected, title: title || info.convId, link: a });
+      if (detected.status === 'waiting') waiting += 1;
+      else if (detected.status === 'running') running += 1;
+    }
+
+    // 若之前因“无允许按钮”进入长退避的对话已脱离待确认态，清掉退避以便下次出现旗标时立即切换
+    for (const [key, cd] of switchCooldowns.entries()) {
+      if (cd && cd.noBanner) {
+        const cur = nextMap.get(key);
+        if (!cur || cur.status !== 'waiting') {
+          switchCooldowns.delete(key);
+        }
+      }
+    }
+
+    const prevSig = Array.from(state.sidebarStatuses.entries()).map(([k, v]) => `${k}:${v.status}`).sort().join(',');
+    const nextSig = Array.from(nextMap.entries()).map(([k, v]) => `${k}:${v.status}`).sort().join(',');
+    state.sidebarStatuses = nextMap;
+    state.waitingCount = waiting;
+    state.runningCount = running;
+    if (prevSig !== nextSig && ui && state.drawerOpen) {
+      renderUI();
+    }
+    return nextMap;
+  }
+
+  function tryClaimSwitchTarget(convKey, now) {
+    try {
+      const raw = window.localStorage.getItem(SWITCH_CLAIM_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.convKey === convKey && parsed.tabId !== TAB_ID && Number(parsed.expiresAt) > now) {
+          return false;
+        }
+      }
+      window.localStorage.setItem(SWITCH_CLAIM_KEY, JSON.stringify({
+        convKey,
+        tabId: TAB_ID,
+        expiresAt: now + SWITCH_CLAIM_TTL_MS,
+      }));
+    } catch {}
+    return true;
+  }
+
+  function hasActiveActionableBanner() {
+    for (const banner of collectBanners()) {
+      const info = getBannerInfo(banner);
+      const decision = evaluateBanner(info);
+      if (!decision.ok) continue;
+      const btn = findAllowButton(banner);
+      if (btn && isButtonEnabled(btn) && canRetryButton(btn)) return true;
+    }
+    return false;
+  }
+
+  function pickNextSidebarSwitchCandidate(now, { ignoreCooldown = false } = {}) {
+    const curKey = state.currentConv ? state.currentConv.key : '';
+    const candidates = [];
+    for (const [key, item] of state.sidebarStatuses.entries()) {
+      if (key === curKey) continue;
+      if (item.status === 'running' && !state.pollRunningChats && !ignoreCooldown) continue;
+      const peer = getPeerStatus(key);
+      if (peer.opened && peer.autoActive) continue;
+      const cd = switchCooldowns.get(key);
+      if (!ignoreCooldown && cd) {
+        const waitMs = item.status === 'waiting'
+          ? (cd.noBanner ? SWITCH_NO_BANNER_COOLDOWN_MS : SWITCH_WAITING_COOLDOWN_MS)
+          : SWITCH_RUNNING_COOLDOWN_MS;
+        if (now - cd.at < waitMs) continue;
+      }
+      candidates.push({
+        key,
+        item,
+        priority: item.status === 'waiting' ? 2 : 1,
+        lastAt: cd ? cd.at : 0,
+      });
+    }
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.priority - a.priority || a.lastAt - b.lastAt);
+    return candidates[0];
+  }
+
+  function isUserBusyInteracting(now) {
+    if (now - lastUserActivityAt < SWITCH_USER_IDLE_MS) return true;
+    const composer = findComposerRoot();
+    if (hasComposerDraftText(composer)) return true;
+    if (state.drawerOpen && (state.folderForm || state.aliasEditKey || state.pendingImport)) return true;
+    if (ui && ui.shadow && ui.shadow.activeElement) {
+      const tag = String(ui.shadow.activeElement.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+    }
+    return false;
+  }
+
+  function checkSidebarAutoSwitch(now = Date.now(), { manual = false } = {}) {
+    if (!manual) {
+      if (!state.autoSwitchWaiting || !isEffectivelyEnabled()) return false;
+      if (now - lastAutoSwitchAt < SWITCH_DWELL_MS) return false;
+      if (activeSwitchTarget && activeSwitchTarget.clicked && now - activeSwitchTarget.at < 900) return false;
+      if (hasActiveActionableBanner()) return false;
+      if (isUserBusyInteracting(now)) return false;
+      if (
+        activeSwitchTarget &&
+        !activeSwitchTarget.clicked &&
+        activeSwitchTarget.status === 'waiting' &&
+        now - activeSwitchTarget.at >= SWITCH_DWELL_MS
+      ) {
+        switchCooldowns.set(activeSwitchTarget.key, {
+          at: activeSwitchTarget.at,
+          clicked: false,
+          status: 'waiting',
+          noBanner: true,
+        });
+        activeSwitchTarget = null;
+      }
+    }
+    const candidate = pickNextSidebarSwitchCandidate(now, { ignoreCooldown: manual });
+    if (!candidate) {
+      if (manual) showToast('侧栏未检测到其他待确认或运行中的对话');
+      return false;
+    }
+    if (!manual && !tryClaimSwitchTarget(candidate.key, now)) return false;
+
+    const link = candidate.item.link && candidate.item.link.isConnected
+      ? candidate.item.link
+      : findSidebarLink(candidate.key);
+    if (!link) return false;
+
+    lastAutoSwitchAt = now;
+    activeSwitchTarget = { key: candidate.key, at: now, clicked: false, status: candidate.item.status };
+    switchCooldowns.set(candidate.key, { at: now, clicked: false, status: candidate.item.status, noBanner: false });
+    state.lastAutoSwitchTitle = candidate.item.title;
+    const tagText = candidate.item.status === 'waiting' ? '待确认' : '运行中';
+    log(`侧栏自动切换至${tagText}对话 "${candidate.item.title}" (${candidate.item.reason})`);
+    triggerEdgeFlash(`切至${tagText} · ${candidate.item.title}`);
+    link.click();
+    const syncAndScan = () => {
+      if (window.location.href !== lastHref) handleRouteChange();
+      scheduleScan(true);
+    };
+    window.setTimeout(syncAndScan, 240);
+    window.setTimeout(syncAndScan, 900);
+    return true;
+  }
+
+  // ===== 7.7 长时间卡死对话主动刷新看门狗（最大阈值 60s） =====
+
+  let stallActiveSinceAt = 0;
+  let stallLastProgressAt = 0;
+  let stallLastFingerprint = '';
+  let stallPostponedUntil = 0;
+  let stallReloadDispatched = false;
+
+  function readStallGuard(convKey, now = Date.now()) {
+    const raw = loadSession(SESSION_KEYS.stallGuard, '');
+    if (!raw) return { key: convKey, timestamps: [] };
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.key !== convKey || !Array.isArray(parsed.timestamps)) {
+        return { key: convKey, timestamps: [] };
+      }
+      const valid = parsed.timestamps.filter((ts) => typeof ts === 'number' && now - ts < STALL_RELOAD_WINDOW_MS);
+      return { key: convKey, timestamps: valid };
+    } catch {
+      return { key: convKey, timestamps: [] };
+    }
+  }
+
+  function saveStallGuard(guard) {
+    saveSession(SESSION_KEYS.stallGuard, JSON.stringify(guard));
+    state.stallReloadCount = guard.timestamps.length;
+  }
+
+  function resetStallBreaker({ toast = false } = {}) {
+    const convKey = state.currentConv ? state.currentConv.key : window.location.pathname;
+    saveStallGuard({ key: convKey, timestamps: [] });
+    resetStallWatchdog('breaker-reset');
+    if (toast) showToast('已重置当前对话卡死刷新计数');
+    renderDynamicUI();
+  }
+
+  function resetStallWatchdog() {
+    stallActiveSinceAt = 0;
+    stallLastProgressAt = 0;
+    stallLastFingerprint = '';
+    stallReloadDispatched = false;
+    state.stallStatus = 'idle';
+    state.stallElapsedSec = 0;
+    state.stallCountdownSec = 0;
+  }
+
+  function noteStallProgress() {
+    const now = Date.now();
+    stallLastProgressAt = now;
+    if (state.stallStatus === 'countdown') {
+      state.stallStatus = 'running';
+      state.stallCountdownSec = 0;
+      renderDynamicUI();
+    }
+    state.stallElapsedSec = 0;
+  }
+
+  function cancelPendingStallReload() {
+    const now = Date.now();
+    stallLastProgressAt = now;
+    stallPostponedUntil = now + clampStallSec(state.stallThresholdSec) * 1000;
+    state.stallStatus = 'running';
+    state.stallElapsedSec = 0;
+    state.stallCountdownSec = 0;
+    renderDynamicUI();
+    showToast(`已取消本次刷新，将顺延 ${clampStallSec(state.stallThresholdSec)} 秒重新计时`);
+  }
+
+  function hasStopGeneratingButton(composer) {
+    const scope = composer || document.body;
+    if (!scope) return false;
+    const buttons = scope.querySelectorAll('button, [role="button"]');
+    for (const btn of buttons) {
+      if (!isElementInteractable(btn) || isElementInsideSidenav(btn)) continue;
+      const aria = normalizeText(btn.getAttribute('aria-label') || '');
+      const dtid = normalizeText(btn.getAttribute('data-test-id') || '');
+      const tip = normalizeText(btn.getAttribute('title') || '');
+      const iconTok = getMatIconToken(btn.querySelector ? btn.querySelector('mat-icon') : null) || getMatIconToken(btn);
+      if (iconTok === 'stop' || iconTok === 'stop_circle') return true;
+      if (dtid.toLowerCase().includes('stop')) return true;
+      if (STOP_BUTTON_RE.test(aria) || STOP_BUTTON_RE.test(tip)) return true;
+    }
+    return false;
+  }
+
+  function findMainConversationRoot() {
+    const selectors = ['chat-window-content', 'chat-window', 'infinite-scroller', 'main', '[role="main"]'];
+    for (const sel of selectors) {
+      const elNode = document.querySelector(sel);
+      if (elNode && !isElementInsideHelper(elNode) && !isElementInsideSidenav(elNode)) return elNode;
+    }
+    return null;
+  }
+
+  function isConversationActivelyRunning() {
+    const composer = findComposerRoot();
+    if (hasStopGeneratingButton(composer)) return 'stop-button';
+
+    const mainRoot = findMainConversationRoot();
+    if (mainRoot) {
+      const busySel = '[aria-busy="true"], [role="progressbar"], mat-spinner, mat-progress-spinner, mat-progress-bar, model-response.loading, .response-container.is-generating, [data-test-id*="thinking"], [data-test-id*="loading"], [data-test-id*="spinner"]';
+      const nodes = mainRoot.querySelectorAll(busySel);
+      for (const n of nodes) {
+        if (!isElementInsideHelper(n) && !isElementInsideSidenav(n) && isVisuallyRendered(n)) {
+          return 'main-busy';
+        }
+      }
+      if (state.currentConv && !composer && normalizeText(mainRoot.textContent).length === 0) {
+        return 'route-shell-empty';
+      }
+    }
+
+    if (state.currentConv) {
+      const side = state.sidebarStatuses.get(state.currentConv.key);
+      if (side && side.status === 'running') return 'sidebar-running';
+    }
+    return '';
+  }
+
+  function hasUserHeldConfirmationBanner() {
+    const banners = collectBanners();
+    if (banners.length === 0) return false;
+    if (!isEffectivelyEnabled()) return true;
+    return banners.every((b) => !evaluateBanner(getBannerInfo(b)).ok);
+  }
+
+  function getMainProgressFingerprint() {
+    const mainRoot = findMainConversationRoot() || document.body;
+    if (!mainRoot) return '';
+    const raw = normalizeText(mainRoot.textContent).replace(TIMER_NOISE_RE, '#');
+    const tail = raw.slice(-180);
+    const turnCount = mainRoot.querySelectorAll('model-response, user-query, message-content, [data-message-id]').length;
+    const bannerCount = collectBanners().length;
+    return `${raw.length}|${turnCount}|${bannerCount}|${tail}`;
+  }
+
+  function reloadCurrentPage() {
+    window.location.reload();
+  }
+
+  function performStallReload(convKey, elapsedSec, reason, now) {
+    if (stallReloadDispatched) return;
+    stallReloadDispatched = true;
+    const guard = readStallGuard(convKey, now);
+    guard.timestamps.push(now);
+    saveStallGuard(guard);
+    const title = getCurrentPageTitle(convKey);
+    saveSession(SESSION_KEYS.lastReload, JSON.stringify({
+      convKey,
+      at: now,
+      elapsedSec,
+      reason,
+      title,
+    }));
+    log(`检测到对话卡死 ${elapsedSec}s（原因=${reason}，第 ${guard.timestamps.length}/${STALL_RELOAD_MAX} 次），正在自动刷新`);
+    reloadCurrentPage();
+  }
+
+  function restoreLastReloadNotice() {
+    const raw = loadSession(SESSION_KEYS.lastReload, '');
+    if (!raw) return;
+    saveSession(SESSION_KEYS.lastReload, '');
+    try {
+      const info = JSON.parse(raw);
+      if (!info || typeof info.at !== 'number' || Date.now() - info.at > 90_000) return;
+      const detail = `停滞 ${info.elapsedSec || STALL_DEFAULT_SEC}s 后自动刷新`;
+      pushHistory('reload', info.title || '当前对话', detail, false);
+      showToast(`已自动刷新卡死对话（停滞 ${info.elapsedSec || STALL_DEFAULT_SEC}s）`);
+      triggerEdgeFlash(`已自动刷新 · 停滞 ${info.elapsedSec || STALL_DEFAULT_SEC}s`);
+    } catch {}
+  }
+
+  function checkStallWatchdog(now = Date.now(), tickJumpMs = 0) {
+    const convKey = state.currentConv ? state.currentConv.key : window.location.pathname;
+    const guard = readStallGuard(convKey, now);
+    state.stallReloadCount = guard.timestamps.length;
+
+    if (!state.autoReloadStalled || isNewChatRoute()) {
+      if (state.stallStatus !== 'idle') {
+        resetStallWatchdog();
+        renderDynamicUI();
+      }
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      state.stallStatus = 'offline';
+      state.stallCountdownSec = 0;
+      stallLastProgressAt = now;
+      renderDynamicUI();
+      return;
+    }
+
+    const activeReason = isConversationActivelyRunning();
+    if (!activeReason) {
+      if (state.stallStatus !== 'idle') {
+        resetStallWatchdog();
+        renderDynamicUI();
+      }
+      return;
+    }
+
+    const composer = findComposerRoot();
+    if (hasComposerDraftText(composer)) {
+      state.stallStatus = 'draft';
+      state.stallCountdownSec = 0;
+      renderDynamicUI();
+      return;
+    }
+
+    if (hasUserHeldConfirmationBanner()) {
+      state.stallStatus = 'waiting_user';
+      state.stallCountdownSec = 0;
+      stallLastProgressAt = now;
+      renderDynamicUI();
+      return;
+    }
+
+    if (guard.timestamps.length >= STALL_RELOAD_MAX) {
+      state.stallStatus = 'breaker';
+      state.stallCountdownSec = 0;
+      renderDynamicUI();
+      return;
+    }
+
+    const fp = getMainProgressFingerprint();
+    if (!stallActiveSinceAt) {
+      stallActiveSinceAt = now;
+      stallLastProgressAt = now;
+      stallLastFingerprint = fp;
+      state.stallStatus = 'running';
+      state.stallElapsedSec = 0;
+      state.stallCountdownSec = 0;
+      return;
+    }
+
+    if (fp !== stallLastFingerprint) {
+      stallLastFingerprint = fp;
+      stallLastProgressAt = now;
+      state.stallStatus = 'running';
+      state.stallElapsedSec = 0;
+      state.stallCountdownSec = 0;
+      if (state.drawerOpen && state.activeTab === 'enhance') renderDynamicUI();
+      return;
+    }
+
+    // 睡眠唤醒后给予短暂宽限，避免刚开盖误刷新
+    const thresholdMs = clampStallSec(state.stallThresholdSec) * 1000;
+    if (tickJumpMs > STALL_SLEEP_JUMP_MS) {
+      const graceBase = now - Math.max(0, thresholdMs - STALL_WAKE_GRACE_MS);
+      if (stallLastProgressAt < graceBase) stallLastProgressAt = graceBase;
+    }
+
+    if (now < stallPostponedUntil) {
+      const elapsed = Math.max(0, Math.floor((now - stallLastProgressAt) / 1000));
+      state.stallStatus = 'running';
+      state.stallElapsedSec = elapsed;
+      state.stallCountdownSec = 0;
+      if (state.drawerOpen && state.activeTab === 'enhance') renderDynamicUI();
+      return;
+    }
+
+    const elapsedMs = Math.max(0, now - stallLastProgressAt);
+    const remainingMs = thresholdMs - elapsedMs;
+    const elapsedSec = Math.floor(elapsedMs / 1000);
+    state.stallElapsedSec = elapsedSec;
+
+    if (remainingMs <= 0) {
+      performStallReload(convKey, elapsedSec, activeReason, now);
+      return;
+    }
+
+    if (remainingMs <= STALL_COUNTDOWN_SEC * 1000) {
+      state.stallStatus = 'countdown';
+      state.stallCountdownSec = Math.ceil(remainingMs / 1000);
+      renderDynamicUI();
+    } else {
+      state.stallStatus = 'running';
+      state.stallCountdownSec = 0;
+      if (state.drawerOpen && state.activeTab === 'enhance') renderDynamicUI();
+    }
+  }
+
+  function toggleAutoSwitchWaiting() {
+    state.autoSwitchWaiting = !state.autoSwitchWaiting;
+    saveRaw(STORAGE_KEYS.autoSwitchWaiting, state.autoSwitchWaiting);
+    if (state.autoSwitchWaiting) refreshSidebarStatuses();
+    registerMenus();
+    renderDynamicUI();
+    showToast(state.autoSwitchWaiting ? '已开启多对话侧栏自动切换' : '已关闭多对话侧栏自动切换');
+  }
+
+  function togglePollRunningChats() {
+    state.pollRunningChats = !state.pollRunningChats;
+    saveRaw(STORAGE_KEYS.pollRunningChats, state.pollRunningChats);
+    renderDynamicUI();
+  }
+
+  function saveSwitchStatusRule(rawText, { save = true, toast = true } = {}) {
+    const cleaned = typeof rawText === 'string' ? rawText.trim() : '';
+    state.switchStatusRule = cleaned;
+    if (save) saveRaw(STORAGE_KEYS.switchStatusRule, cleaned);
+    if (ui && ui.switchRuleInput && ui.switchRuleInput.value !== cleaned) {
+      ui.switchRuleInput.value = cleaned;
+    }
+    refreshSidebarStatuses();
+    renderDynamicUI();
+    if (toast) showToast(cleaned ? '已更新侧栏状态匹配规则' : '已恢复默认侧栏状态检测');
+  }
+
+  function toggleAutoReloadStalled() {
+    state.autoReloadStalled = !state.autoReloadStalled;
+    saveRaw(STORAGE_KEYS.autoReloadStalled, state.autoReloadStalled);
+    if (!state.autoReloadStalled) {
+      resetStallWatchdog();
+    } else {
+      stallPostponedUntil = 0;
+    }
+    registerMenus();
+    renderDynamicUI();
+    showToast(state.autoReloadStalled ? `已开启卡死自动刷新（阈值 ${state.stallThresholdSec}s）` : '已关闭卡死自动刷新');
+  }
+
+  function setStallThresholdSec(sec, { save = true, toast = false } = {}) {
+    const clamped = clampStallSec(sec);
+    state.stallThresholdSec = clamped;
+    if (save) saveRaw(STORAGE_KEYS.stallThresholdSec, clamped);
+    stallPostponedUntil = 0;
+    registerMenus();
+    renderDynamicUI();
+    if (toast) showToast(`卡死刷新阈值已设为 ${clamped} 秒`);
+  }
+
   function findSidebarLink(convKey) {
     const parsed = state.accountData.conversations[convKey];
     const convId = parsed ? parsed.convId : convKey.split(':').pop();
@@ -2012,6 +2993,8 @@
     state.currentConv = parseConversationUrl(lastHref);
     state.movePickerKey = null;
     refreshAccountContext();
+    resetStallWatchdog();
+    stallPostponedUntil = 0;
     ensureCurrentConversationTracked();
     checkPendingNavMissing();
     const nowNewChat = isNewChatRoute(window.location.pathname);
@@ -2807,7 +3790,100 @@
         transition: opacity 0.2s var(--ease), transform 0.24s var(--ease);
       }
       .shell[data-side="left"] .edge-flash { transform: translateX(-10px) scale(0.96); }
+      .edge-flash { display: inline-flex; align-items: center; gap: 6px; }
       .edge-flash[data-show="true"] { opacity: 1; transform: translateX(0) scale(1); }
+      .edge-flash[data-kind="countdown"] {
+        pointer-events: auto;
+        max-width: 280px;
+        border: 0.5px solid var(--pause);
+        box-shadow: var(--shadow-sm), 0 0 12px var(--pause-soft);
+      }
+      .edge-flash-cancel {
+        appearance: none;
+        border: 0;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: var(--pause-soft);
+        color: var(--pause);
+        font: 600 calc(10px * var(--fs, 1))/1.2 inherit;
+        cursor: pointer;
+        flex: none;
+      }
+      .edge-flash-cancel:hover { filter: brightness(1.1); }
+      .edge-flash-cancel[hidden] { display: none; }
+      .edge-flash-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .conv-tag.waiting { background: var(--pause-soft); color: var(--pause); }
+      .conv-tag.running { background: var(--active-bg); color: var(--primary); }
+      .sub-check {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 0 10px 7px;
+        font-size: calc(10.8px * var(--fs, 1));
+        color: var(--muted);
+      }
+      .sub-check[hidden] { display: none; }
+      .sub-check-btn {
+        appearance: none;
+        border: 0.5px solid var(--border);
+        background: transparent;
+        color: var(--muted);
+        padding: 2px 8px;
+        border-radius: 999px;
+        font: 500 calc(10.2px * var(--fs, 1))/1.2 inherit;
+        cursor: pointer;
+        transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+      }
+      .sub-check-btn[data-active="true"] {
+        background: var(--active-bg);
+        color: var(--primary);
+        border-color: rgba(138, 180, 248, 0.4);
+      }
+      .stall-seg {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex: 1;
+      }
+      .stall-opt {
+        appearance: none;
+        border: 0.5px solid var(--border);
+        background: transparent;
+        color: var(--muted);
+        padding: 3px 9px;
+        border-radius: 7px;
+        font: 500 calc(10.6px * var(--fs, 1))/1.15 inherit;
+        cursor: pointer;
+        font-variant-numeric: tabular-nums;
+        transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+      }
+      .stall-opt[data-active="true"] {
+        background: var(--active-bg);
+        color: var(--primary);
+        border-color: var(--primary);
+        font-weight: 600;
+      }
+      .countdown-bar {
+        position: absolute;
+        left: 14px;
+        right: 14px;
+        bottom: 50px;
+        padding: 7px 10px;
+        border-radius: 10px;
+        background: var(--bg-solid);
+        color: var(--text);
+        border: 0.5px solid var(--pause);
+        box-shadow: var(--shadow-sm);
+        font-size: calc(11px * var(--fs, 1));
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        z-index: 6;
+      }
+      .countdown-bar[hidden] { display: none; }
+      .row-divider { border-top: 0.5px solid var(--border); }
 
       @keyframes breathe {
         0%, 100% { opacity: 0.68; transform: scaleY(0.96); }
@@ -3338,6 +4414,7 @@
         background: var(--on-soft);
         color: var(--on);
       }
+      .hist-tag.reload { background: var(--active-bg); color: var(--primary); }
       .hist-tag.skip { background: var(--pause-soft); color: var(--pause); }
       .hist-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
 
@@ -3639,7 +4716,7 @@
     drawer.addEventListener('mouseleave', () => {
       if (!state.hoverOpen || !state.drawerOpen || state.drawerPinned) return;
       if (state.folderForm || state.aliasEditKey || state.pendingImport) return;
-      if (ui && ui.taskKwInput && ui.shadow && ui.shadow.activeElement === ui.taskKwInput) return;
+      if (ui && ui.shadow && (ui.shadow.activeElement === ui.taskKwInput || ui.shadow.activeElement === ui.switchRuleInput)) return;
       hoverCloseTimer = window.setTimeout(() => {
         hoverCloseTimer = null;
         setDrawerOpen(false);
@@ -3695,6 +4772,16 @@
     handle.appendChild(bar);
     handle.appendChild(handlePeek);
     const edgeFlash = el('div', 'edge-flash');
+    const edgeFlashText = el('span', 'edge-flash-text');
+    const edgeFlashCancel = el('button', 'edge-flash-cancel', '取消');
+    edgeFlashCancel.type = 'button';
+    edgeFlashCancel.hidden = true;
+    edgeFlashCancel.addEventListener('click', (e) => {
+      e.stopPropagation();
+      cancelPendingStallReload();
+    });
+    edgeFlash.appendChild(edgeFlashText);
+    edgeFlash.appendChild(edgeFlashCancel);
     handleAnchor.appendChild(handle);
     handleAnchor.appendChild(edgeFlash);
 
@@ -3848,7 +4935,53 @@
     grpBg.appendChild(swAudio.row);
 
     const grpTask = el('div', 'group');
+
+    const swAutoSwitch = createSwitchRow('多对话侧栏自动切换', '检测左侧对话右侧状态并自动切过去放行', toggleAutoSwitchWaiting);
+    const switchPollRow = el('div', 'sub-check');
+    switchPollRow.appendChild(el('span', '', '同时轮询“运行中”转圈对话'));
+    const switchPollBtn = el('button', 'sub-check-btn', '已开启');
+    switchPollBtn.type = 'button';
+    switchPollBtn.addEventListener('click', togglePollRunningChats);
+    switchPollRow.appendChild(switchPollBtn);
+
+    const switchRuleRow = el('div', 'sub-config');
+    const switchRuleInput = el('input', 'text-input');
+    switchRuleInput.type = 'text';
+    switchRuleInput.value = state.switchStatusRule;
+    switchRuleInput.placeholder = '可选：状态选择器(.dot)或关键词';
+    switchRuleInput.title = '留空使用内置检测；支持逗号分隔的 CSS 选择器或关键词';
+    switchRuleInput.addEventListener('change', () => saveSwitchStatusRule(switchRuleInput.value));
+    const switchNowBtn = el('button', 'btn', '切下一个');
+    switchNowBtn.type = 'button';
+    switchNowBtn.title = '立即切换到下一个待确认或运行中的对话';
+    switchNowBtn.addEventListener('click', () => {
+      saveSwitchStatusRule(switchRuleInput.value, { save: true, toast: false });
+      checkSidebarAutoSwitch(Date.now(), { manual: true });
+    });
+    switchRuleRow.appendChild(switchRuleInput);
+    switchRuleRow.appendChild(switchNowBtn);
+
+    const swAutoReload = createSwitchRow('卡死对话自动刷新', '仅在生成/执行停滞时刷新（上限 1 分钟）', toggleAutoReloadStalled);
+    swAutoReload.row.classList.add('row-divider');
+    const stallCfgRow = el('div', 'sub-config');
+    const stallSeg = el('div', 'stall-seg');
+    const stallBtns = new Map();
+    for (const sec of STALL_PRESETS) {
+      const b = el('button', 'stall-opt', `${sec}s`);
+      b.type = 'button';
+      b.addEventListener('click', () => setStallThresholdSec(sec, { save: true, toast: false }));
+      stallSeg.appendChild(b);
+      stallBtns.set(sec, b);
+    }
+    const stallResetBtn = el('button', 'btn', '重置');
+    stallResetBtn.type = 'button';
+    stallResetBtn.title = '重置 10 分钟内连续刷新计数';
+    stallResetBtn.addEventListener('click', () => resetStallBreaker({ toast: true }));
+    stallCfgRow.appendChild(stallSeg);
+    stallCfgRow.appendChild(stallResetBtn);
+
     const swAutoTask = createSwitchRow('新建对话自动进入任务模式', '进入新对话页时自动选择任务模式', toggleAutoTaskMode);
+    swAutoTask.row.classList.add('row-divider');
     const taskKwRow = el('div', 'sub-config');
     const taskKwInput = el('input', 'text-input');
     taskKwInput.type = 'text';
@@ -3872,6 +5005,11 @@
     });
     taskKwRow.appendChild(taskKwInput);
     taskKwRow.appendChild(taskTestBtn);
+    grpTask.appendChild(swAutoSwitch.row);
+    grpTask.appendChild(switchPollRow);
+    grpTask.appendChild(switchRuleRow);
+    grpTask.appendChild(swAutoReload.row);
+    grpTask.appendChild(stallCfgRow);
     grpTask.appendChild(swAutoTask.row);
     grpTask.appendChild(taskKwRow);
 
@@ -3988,11 +5126,20 @@
     foot.appendChild(footRight);
 
     const toast = el('div', 'toast');
+    const countdownBar = el('div', 'countdown-bar');
+    countdownBar.hidden = true;
+    const countdownText = el('span', '');
+    const countdownCancel = el('button', 'edge-flash-cancel', '取消刷新');
+    countdownCancel.type = 'button';
+    countdownCancel.addEventListener('click', cancelPendingStallReload);
+    countdownBar.appendChild(countdownText);
+    countdownBar.appendChild(countdownCancel);
 
     drawer.appendChild(head);
     drawer.appendChild(tabs);
     drawer.appendChild(body);
     drawer.appendChild(foot);
+    drawer.appendChild(countdownBar);
     drawer.appendChild(toast);
 
     shell.appendChild(handleAnchor);
@@ -4009,6 +5156,10 @@
       handleArrow,
       handleCount,
       edgeFlash,
+      edgeFlashText,
+      edgeFlashCancel,
+      countdownBar,
+      countdownText,
       drawer,
       acctLabel,
       pinBtn,
@@ -4024,6 +5175,15 @@
       swUnsafe,
       swKeepAlive,
       swAudio,
+      swAutoSwitch,
+      switchPollRow,
+      switchPollBtn,
+      switchRuleRow,
+      switchRuleInput,
+      swAutoReload,
+      stallCfgRow,
+      stallBtns,
+      stallResetBtn,
       swAutoTask,
       taskKwRow,
       taskKwInput,
@@ -4179,6 +5339,16 @@
     const titleEl = el('span', 'conv-title', display);
     titleEl.title = conv.alias ? `${conv.alias}（原标题：${conv.title}）` : conv.title;
     main.appendChild(titleEl);
+    const sideInfo = state.sidebarStatuses.get(conv.key);
+    if (sideInfo && sideInfo.status === 'waiting') {
+      const tag = el('span', 'conv-tag waiting', '待确认');
+      tag.title = `侧栏检测到待确认状态 (${sideInfo.reason})`;
+      main.appendChild(tag);
+    } else if (sideInfo && sideInfo.status === 'running') {
+      const tag = el('span', 'conv-tag running', '运行中');
+      tag.title = `侧栏检测到运行中状态 (${sideInfo.reason})`;
+      main.appendChild(tag);
+    }
     if (conv.missing) {
       main.appendChild(el('span', 'conv-tag', '可能失效'));
     }
@@ -4631,8 +5801,16 @@
 
     ui.handleCount.textContent = state.approvedCount > 0 ? String(state.approvedCount) : '';
     ui.handle.classList.toggle('has-count', state.approvedCount > 0);
-    ui.edgeFlash.textContent = state.edgeFlash || '';
-    ui.edgeFlash.setAttribute('data-show', String(Boolean(state.edgeFlash && !state.drawerOpen)));
+    const isCountdown = state.stallStatus === 'countdown' && state.stallCountdownSec > 0;
+    const flashLabel = isCountdown ? `对话疑似卡死，${state.stallCountdownSec}s 后刷新` : (state.edgeFlash || '');
+    ui.edgeFlashText.textContent = flashLabel;
+    ui.edgeFlashCancel.hidden = !isCountdown;
+    ui.edgeFlash.setAttribute('data-kind', isCountdown ? 'countdown' : 'info');
+    ui.edgeFlash.setAttribute('data-show', String(Boolean(flashLabel && !state.drawerOpen)));
+    ui.countdownBar.hidden = !(isCountdown && state.drawerOpen);
+    if (isCountdown) {
+      ui.countdownText.textContent = `停滞已达 ${state.stallElapsedSec}s，${state.stallCountdownSec}s 后自动刷新`;
+    }
 
     ui.acctLabel.textContent = state.accountLabel;
     ui.pinBtn.setAttribute('data-active', String(state.drawerPinned));
@@ -4664,6 +5842,36 @@
       unsupported: '当前环境不支持',
     };
     ui.swAudio.subEl.textContent = audioLabels[state.audioState] || audioLabels.off;
+    ui.swAutoSwitch.sw.setAttribute('aria-checked', String(state.autoSwitchWaiting));
+    ui.swAutoSwitch.subEl.textContent = state.autoSwitchWaiting
+      ? (isEffectivelyEnabled()
+        ? `侧栏待确认 ${state.waitingCount} · 运行中 ${state.runningCount}（自动切页放行）`
+        : '随自动允许暂停中（恢复后继续巡检）')
+      : '开启后自动检测侧栏右侧状态并切过去点击确认';
+    ui.switchPollRow.hidden = !state.autoSwitchWaiting;
+    ui.switchRuleRow.hidden = !state.autoSwitchWaiting;
+    ui.switchPollBtn.textContent = state.pollRunningChats ? '已开启' : '已关闭';
+    ui.switchPollBtn.setAttribute('data-active', String(state.pollRunningChats));
+
+    ui.swAutoReload.sw.setAttribute('aria-checked', String(state.autoReloadStalled));
+    const stallSubMap = {
+      idle: `当前空闲 · 卡死阈值 ${state.stallThresholdSec}s（上限 ${STALL_MAX_SEC}s）`,
+      running: `运行中 · 停滞 ${state.stallElapsedSec}s / ${state.stallThresholdSec}s（近10分刷新 ${state.stallReloadCount}/${STALL_RELOAD_MAX}）`,
+      countdown: `即将刷新 · 倒计时 ${state.stallCountdownSec}s（可点击取消）`,
+      waiting_user: '存在等待手动确认的横幅，已暂停计时',
+      offline: '网络离线，已暂停卡死刷新',
+      draft: '输入框有未发送内容，已暂停刷新',
+      breaker: `10 分钟内已连续刷新 ${STALL_RELOAD_MAX} 次，已暂停保护`,
+    };
+    ui.swAutoReload.subEl.textContent = state.autoReloadStalled
+      ? (stallSubMap[state.stallStatus] || stallSubMap.idle)
+      : `开启后对话停滞超过 ${state.stallThresholdSec}s 自动刷新`;
+    ui.stallCfgRow.hidden = !state.autoReloadStalled;
+    for (const [sec, btn] of ui.stallBtns.entries()) {
+      btn.setAttribute('data-active', String(sec === state.stallThresholdSec));
+    }
+    ui.stallResetBtn.hidden = state.stallReloadCount === 0;
+
     ui.swAutoTask.sw.setAttribute('aria-checked', String(state.autoTaskMode));
     const taskLabels = {
       idle: '进入新对话页时自动选择任务模式（可自定义匹配词）',
@@ -4694,7 +5902,7 @@
     for (const item of state.history) {
       const line = el('div', 'hist-item');
       line.appendChild(
-        el('span', `hist-tag ${item.kind}`, `${item.bg ? '后台' : '前台'}${item.kind === 'allow' ? '允许' : '跳过'}`)
+        el('span', `hist-tag ${item.kind}`, item.kind === 'reload' ? '自动刷新' : `${item.bg ? '后台' : '前台'}${item.kind === 'allow' ? '允许' : '跳过'}`)
       );
       line.appendChild(el('span', 'hist-title', item.title));
       line.appendChild(el('span', '', formatTime(item.at)));
@@ -4718,7 +5926,8 @@
       .join('|');
     const sortMode = normalizeFolderSortMode(state.accountData.folderSortMode);
     const fOrder = getSortedFolders(state.accountData, state.visits).map((f) => f.id).join(',');
-    return `${state.accountKey}#${state.currentConv ? state.currentConv.key : ''}#${state.activeTab}#${sortMode}#${fOrder}#${state.history.length}#${peers}#${fSig}#${cSig}`;
+    const sSig = Array.from(state.sidebarStatuses.entries()).map(([k, v]) => `${k}:${v.status}`).sort().join(',');
+    return `${state.accountKey}#${state.currentConv ? state.currentConv.key : ''}#${state.activeTab}#${sortMode}#${fOrder}#${sSig}#${state.history.length}#${peers}#${fSig}#${cSig}`;
   }
 
   function renderUI() {
@@ -4861,6 +6070,22 @@
       renderDynamicUI();
     } else if (key === STORAGE_KEYS.taskModeKeywords) {
       saveTaskModeKeywords(value, { save: false, toast: false });
+    } else if (key === STORAGE_KEYS.autoSwitchWaiting) {
+      state.autoSwitchWaiting = Boolean(value);
+      registerMenus();
+      renderDynamicUI();
+    } else if (key === STORAGE_KEYS.pollRunningChats) {
+      state.pollRunningChats = Boolean(value);
+      renderDynamicUI();
+    } else if (key === STORAGE_KEYS.switchStatusRule) {
+      saveSwitchStatusRule(value, { save: false, toast: false });
+    } else if (key === STORAGE_KEYS.autoReloadStalled) {
+      state.autoReloadStalled = Boolean(value);
+      if (!state.autoReloadStalled) resetStallWatchdog();
+      registerMenus();
+      renderDynamicUI();
+    } else if (key === STORAGE_KEYS.stallThresholdSec) {
+      setStallThresholdSec(value, { save: false, toast: false });
     } else if (key === STORAGE_KEYS.visits) {
       const visits = value && typeof value === 'object' ? value : readVisitsStore();
       state.visits = visits[state.accountKey] && typeof visits[state.accountKey] === 'object'
@@ -4888,6 +6113,11 @@
         STORAGE_KEYS.fontScale,
         STORAGE_KEYS.autoTaskMode,
         STORAGE_KEYS.taskModeKeywords,
+        STORAGE_KEYS.autoSwitchWaiting,
+        STORAGE_KEYS.pollRunningChats,
+        STORAGE_KEYS.switchStatusRule,
+        STORAGE_KEYS.autoReloadStalled,
+        STORAGE_KEYS.stallThresholdSec,
         STORAGE_KEYS.spaces,
         STORAGE_KEYS.visits,
       ]) {
@@ -4954,6 +6184,8 @@
         `当前标签页：${state.tabPaused ? '已暂停（点击恢复）' : '运行中（点击暂停）'}`,
         toggleTabPaused
       ),
+      GM_registerMenuCommand(`多对话侧栏切换：${state.autoSwitchWaiting ? '开' : '关'}`, toggleAutoSwitchWaiting),
+      GM_registerMenuCommand(`卡死自动刷新：${state.autoReloadStalled ? `开 (${state.stallThresholdSec}s)` : '关'}`, toggleAutoReloadStalled),
       GM_registerMenuCommand(`新对话自动任务模式：${state.autoTaskMode ? '开' : '关'}`, toggleAutoTaskMode),
       GM_registerMenuCommand(`后台渲染保活：${state.keepAliveRender ? '开' : '关'}`, toggleKeepAliveRender),
       GM_registerMenuCommand(`潜在风险卡片：${state.allowUnsafe ? '允许' : '跳过'}`, toggleAllowUnsafe)
@@ -5070,9 +6302,16 @@
       ensureAudioKeepAlive(false);
       bindAudioUnlockGesture();
     }
+    for (const evt of ['keydown', 'input', 'pointerdown']) {
+      document.addEventListener(evt, (e) => {
+        if (e && e.isTrusted !== false) markUserActivity();
+      }, true);
+    }
+    restoreLastReloadNotice();
     bindNewChatClickListener();
     ensureCurrentConversationTracked();
     syncSidebarConversations();
+    refreshSidebarStatuses();
     if (state.autoTaskMode && isNewChatRoute()) {
       triggerNewChatTaskMode('init', 480);
     }
