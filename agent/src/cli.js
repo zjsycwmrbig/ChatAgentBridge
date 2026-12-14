@@ -23,6 +23,20 @@ const {
 const { CHUNK_SIZE, decodeFrame } = require('./frame');
 const { createHostOps } = require('./host-ops');
 const { createAgentHttpBridge } = require('./http-handler');
+const {
+  formatDuration,
+  formatLocalTime,
+  parseDuration,
+  scheduleLongTimeout,
+} = require('./ttl');
+const {
+  listActiveTunnels,
+  removeTunnelRecord,
+  resolveTunnelRecord,
+  saveTunnelRecord,
+  spawnDaemonAgent,
+  stopDaemonTunnel,
+} = require('./daemon');
 
 let nodePty = null;
 try {
@@ -36,16 +50,39 @@ const hasPython3 =
   spawnSync('python3', ['--version'], { stdio: 'ignore' }).status === 0;
 const REPOSITORY_URL = 'https://github.com/zjsycwmrbig/ChatAgentBridge.git';
 
+const BOOLEAN_FLAGS = new Set(['help', 'daemon', 'background', 'no-copy', 'all', 'mcp']);
+
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const cur = argv[i];
     if (cur === '--help' || cur === '-h') {
       args.help = true;
+    } else if (cur === '-d') {
+      args.daemon = 'true';
+    } else if (cur === '-a') {
+      args.all = 'true';
+    } else if (cur === '-t') {
+      const val = argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[++i] : '';
+      args.ttl = val;
     } else if (cur.startsWith('--')) {
-      const key = cur.slice(2);
-      const val = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : 'true';
-      args[key] = val;
+      const raw = cur.slice(2);
+      const eq = raw.indexOf('=');
+      if (eq !== -1) {
+        const key = raw.slice(0, eq);
+        const val = raw.slice(eq + 1);
+        args[key] = val;
+        if (key === 'background') args.daemon = val;
+      } else {
+        const key = raw;
+        if (BOOLEAN_FLAGS.has(key)) {
+          args[key] = 'true';
+          if (key === 'background') args.daemon = 'true';
+        } else {
+          const val = argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[++i] : 'true';
+          args[key] = val;
+        }
+      }
     } else {
       args._.push(cur);
     }
@@ -209,6 +246,8 @@ function buildAgentPrompt(httpBase, token, context = {}, template = DEFAULT_PROM
     hostname: context.hostname || os.hostname(),
     platform: context.platform || `${process.platform}-${process.arch}`,
     guideUrl: `${httpBase}/guide?token=${token}`,
+    ttl: context.ttl || '',
+    expiresAt: context.expiresAt || '',
     repoSummary: rawSummary ? `\n${rawSummary}\n` : '',
   };
   return String(template)
@@ -405,16 +444,22 @@ function printStatusPanel({
   promptSource,
   clipboardTool,
   autoCopy,
+  ttlMs,
+  expiresAt,
+  daemon = false,
+  pid = null,
+  logFile = '',
 }) {
   const width = 66;
   const line = '─'.repeat(width);
   const clipboardStatus = formatClipboardStatus(clipboardTool, autoCopy);
+  const badge = daemon ? '● DAEMON' : '● ONLINE';
 
   console.log('');
   console.log(ansi(`╭${line}╮`, '36'));
   console.log(
-    `${ansi('│', '36')}  ${ansi('ChatAgentBridge', '1;36')}  ${ansi('● ONLINE', '1;32')}${' '.repeat(
-      Math.max(width - 31, 0)
+    `${ansi('│', '36')}  ${ansi('ChatAgentBridge', '1;36')}  ${ansi(badge, '1;32')}${' '.repeat(
+      Math.max(width - 23 - badge.length, 0)
     )}${ansi('│', '36')}`
   );
   console.log(ansi(`╰${line}╯`, '36'));
@@ -423,26 +468,52 @@ function printStatusPanel({
   if (tunnelId) {
     console.log(`${ansi('  隧道 ID  ', '2')}${tunnelId}`);
   }
-  console.log(
-    `${ansi('  节点状态 ', '2')}${ansi('在线', '32')} · ${
-      health.activeTunnels ?? '?'
-    } 个活跃隧道`
-  );
+  if (health) {
+    console.log(
+      `${ansi('  节点状态 ', '2')}${ansi('在线', '32')} · ${
+        health.activeTunnels ?? '?'
+      } 个活跃隧道`
+    );
+  }
+  if (daemon) {
+    console.log(`${ansi('  运行模式 ', '2')}后台守护${pid ? ` (PID ${pid})` : ''}`);
+  }
+  if (expiresAt) {
+    const remainingMs = new Date(expiresAt).getTime() - Date.now();
+    const durationLabel = ttlMs ? formatDuration(ttlMs) : formatDuration(remainingMs);
+    console.log(
+      `${ansi('  生存期   ', '2')}${durationLabel}（剩余 ${formatDuration(remainingMs)}，到期 ${formatLocalTime(expiresAt)}）`
+    );
+  } else if (daemon) {
+    console.log(`${ansi('  生存期   ', '2')}无限制（手动停止前保持在线）`);
+  }
   console.log(`${ansi('  工作目录 ', '2')}${cwd}`);
   console.log(`${ansi('  临时密钥 ', '2')}${token}`);
-  console.log(`${ansi('  提示词   ', '2')}${promptSource}`);
+  if (promptSource) {
+    console.log(`${ansi('  提示词   ', '2')}${promptSource}`);
+  }
+  if (logFile) {
+    console.log(`${ansi('  日志文件 ', '2')}${logFile}`);
+  }
   console.log(`${ansi('  剪贴板   ', '2')}${clipboardStatus}`);
   console.log('');
-  console.log(
-    ansi('  [c] ', '1;36') +
-      '复制提示词   ' +
-      ansi('[m] ', '1;36') +
-      '复制 MCP JSON   ' +
-      ansi('[r] ', '1;36') +
-      '刷新状态   ' +
-      ansi('[q] ', '1;36') +
-      '退出'
-  );
+  if (daemon) {
+    console.log(
+      ansi('  管理命令 ', '1;36') +
+        `chat-agent list   |   chat-agent info ${tunnelId || '<id>'}   |   chat-agent stop ${tunnelId || '<id>'}`
+    );
+  } else {
+    console.log(
+      ansi('  [c] ', '1;36') +
+        '复制提示词   ' +
+        ansi('[m] ', '1;36') +
+        '复制 MCP JSON   ' +
+        ansi('[r] ', '1;36') +
+        '刷新状态   ' +
+        ansi('[q] ', '1;36') +
+        '退出'
+    );
+  }
   console.log('');
   console.log(ansi(`── 可直接发送给服务调用方的接入信息 ${'─'.repeat(25)}`, '2'));
 }
@@ -580,6 +651,14 @@ function startAgent(options = {}) {
   const shell = options.shell || getDefaultShell();
   const silent = Boolean(options.silent);
   const promptTemplate = options.promptTemplate || DEFAULT_PROMPT_TEMPLATE;
+  const ttlMs =
+    options.ttlMs !== undefined && options.ttlMs !== null && options.ttlMs !== ''
+      ? parseDuration(options.ttlMs)
+      : options.ttl !== undefined && options.ttl !== null && options.ttl !== ''
+        ? parseDuration(options.ttl)
+        : null;
+  const onExpire = typeof options.onExpire === 'function' ? options.onExpire : null;
+  const onClose = typeof options.onClose === 'function' ? options.onClose : null;
 
   const wsBase = toWsUrl(relayUrl);
   const httpBase = toHttpUrl(relayUrl);
@@ -592,6 +671,9 @@ function startAgent(options = {}) {
   if (registerKey) {
     query.set('key', registerKey);
   }
+  if (ttlMs) {
+    query.set('ttlMs', String(ttlMs));
+  }
 
   const registerUrl = `${wsBase}/register?${query.toString()}`;
   const terms = new Map();
@@ -599,7 +681,11 @@ function startAgent(options = {}) {
   let ws;
   let httpBridge = null;
   let activeToken = '';
+  let activeTunnelId = '';
+  let expiresAt = null;
+  let ttlTimer = null;
   let stopped = false;
+  let expired = false;
 
   const readyPromise = new Promise((resolve, reject) => {
     ws = new WebSocket(registerUrl, { perMessageDeflate: false });
@@ -634,13 +720,29 @@ function startAgent(options = {}) {
       if (msg.type === 'registered') {
         activeToken = msg.token;
         const tunnelId = msg.tunnelId || '';
+        activeTunnelId = tunnelId;
         const protocolVersion = Number(msg.protocolVersion) || 2;
         const chunkSize = Number(msg.chunkSize) || CHUNK_SIZE;
+        expiresAt = ttlMs ? new Date(Date.now() + ttlMs).toISOString() : null;
+        if (ttlMs) {
+          ttlTimer = scheduleLongTimeout(() => {
+            if (stopped || expired) return;
+            expired = true;
+            if (!silent) {
+              console.log(`[agent] 隧道生存期已到 (${formatDuration(ttlMs)})，正在关闭...`);
+            }
+            stop('Tunnel TTL expired').then(() => {
+              if (onExpire) onExpire({ tunnelId: activeTunnelId, ttlMs, expiresAt });
+            });
+          }, ttlMs);
+        }
         const hostOps = createHostOps({
           baseCwd,
           createdAt: new Date().toISOString(),
           tunnelId,
           protocolVersion,
+          ttlMs,
+          expiresAt,
         });
         httpBridge = createAgentHttpBridge({
           ws,
@@ -659,6 +761,8 @@ function startAgent(options = {}) {
             cwd: baseCwd,
             hostname: os.hostname(),
             platform: `${process.platform}-${process.arch}`,
+            ttl: ttlMs ? formatDuration(ttlMs) : '',
+            expiresAt: expiresAt ? formatLocalTime(expiresAt) : '',
             repoSummary: collectRepoSummary(baseCwd),
           },
           promptTemplate
@@ -689,6 +793,8 @@ function startAgent(options = {}) {
           mcpUrl,
           mcpConfigJson,
           prompt: promptText,
+          ttlMs,
+          expiresAt,
         });
         return;
       }
@@ -747,24 +853,36 @@ function startAgent(options = {}) {
     });
 
     ws.on('close', (code, reason) => {
+      if (ttlTimer) {
+        ttlTimer.cancel();
+        ttlTimer = null;
+      }
       if (httpBridge) httpBridge.destroyAll();
       for (const term of terms.values()) term.kill();
       terms.clear();
+      const reasonStr = reason ? reason.toString('utf8') : '';
       if (!stopped && !silent) {
-        console.log(`[agent] 隧道已断开 (code=${code}${reason ? `, reason=${reason}` : ''})`);
+        console.log(`[agent] 隧道已断开 (code=${code}${reasonStr ? `, reason=${reasonStr}` : ''})`);
+      }
+      if (onClose) {
+        onClose({ code, reason: reasonStr, stopped, expired });
       }
     });
   });
 
-  function stop() {
+  function stop(reason = 'Host closed') {
     stopped = true;
+    if (ttlTimer) {
+      ttlTimer.cancel();
+      ttlTimer = null;
+    }
     if (httpBridge) httpBridge.destroyAll();
     for (const term of terms.values()) term.kill();
     terms.clear();
     return new Promise((resolve) => {
       if (!ws || ws.readyState === WebSocket.CLOSED) return resolve();
       ws.once('close', () => resolve());
-      ws.close(1000, 'Host closed');
+      ws.close(1000, reason);
     });
   }
 
@@ -772,6 +890,8 @@ function startAgent(options = {}) {
     ready: readyPromise,
     stop,
     getActiveStreamCount: () => (httpBridge ? httpBridge.streams.size : 0),
+    getExpiresAt: () => expiresAt,
+    getRemainingMs: () => (expiresAt ? Math.max(0, new Date(expiresAt).getTime() - Date.now()) : null),
   };
 }
 
@@ -780,6 +900,14 @@ function printUsage() {
 
 直接启动（使用已保存的中转节点和注册密钥）:
   chat-agent
+  chat-agent --ttl 2h               前台启动并在 2 小时后自动关闭
+  chat-agent -d --ttl 2h            后台启动指定生存期的隧道（--daemon）
+
+后台隧道管理:
+  chat-agent list                   查看运行中的后台隧道（别名: ls, ps）
+  chat-agent info [tunnelId]        查看并复制后台隧道接入信息（--mcp 复制 JSON）
+  chat-agent stop [tunnelId|all]    停止指定或全部后台隧道（别名: kill）
+  chat-agent logs [tunnelId]        查看后台隧道日志路径与尾部日志
 
 中转节点:
   chat-agent relay                  查看当前节点
@@ -802,16 +930,19 @@ function printUsage() {
   chat-agent invite --no-copy       只显示，不写入剪贴板
 
 可用变量:
-  {{relay}} {{mcpUrl}} {{fileBaseUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}} {{repoSummary}}
+  {{relay}} {{mcpUrl}} {{fileBaseUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}} {{ttl}} {{expiresAt}} {{repoSummary}}
 
 其他:
   chat-agent config                 查看非敏感配置
+  chat-agent -d / --daemon          在后台守护进程中运行隧道
+  chat-agent -t / --ttl <时长>      指定隧道生存期（如 30m、2h、1h30m、1d）
   chat-agent --cwd <目录>           指定共享工作目录
   chat-agent --clipboard <模式>     剪贴板模式: auto（默认）/ osc52 / local
   chat-agent --no-copy              不自动复制接入提示词
 
 环境变量:
   CHAT_AGENT_RELAY                  覆盖中转节点地址
+  CHAT_AGENT_TTL                    默认隧道生存期（如 2h）
   CHAT_AGENT_CLIPBOARD              剪贴板模式（auto / osc52 / local）
   CHAT_AGENT_CLIPBOARD_CMD          自定义剪贴板写入命令（从 stdin 读取）
   chat-agent --help                 显示帮助
@@ -947,7 +1078,7 @@ function runPromptCommand(positionals) {
     console.log(`提示词来源: ${promptInfo.source === 'custom' ? '自定义' : '默认模板'}`);
     console.log(`提示词文件: ${promptInfo.path}`);
     console.log(
-      '可用变量: {{relay}} {{mcpUrl}} {{fileBaseUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}} {{repoSummary}}'
+      '可用变量: {{relay}} {{mcpUrl}} {{fileBaseUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}} {{ttl}} {{expiresAt}} {{repoSummary}}'
     );
     return;
   }
@@ -983,6 +1114,217 @@ function runPromptCommand(positionals) {
   throw new Error('用法: chat-agent prompt [show|edit|set <文件>|reset]');
 }
 
+function runListCommand() {
+  const active = listActiveTunnels();
+  if (active.length === 0) {
+    console.log('当前没有运行中的后台隧道。');
+    console.log('启动示例: chat-agent -d --ttl 2h');
+    return;
+  }
+
+  console.log(`运行中的后台隧道（共 ${active.length} 个）：\n`);
+  for (const r of active) {
+    const ttlInfo = r.expiresAt
+      ? `剩余 ${formatDuration(new Date(r.expiresAt).getTime() - Date.now())}（到期 ${formatLocalTime(r.expiresAt)}）`
+      : '无限制';
+    console.log(`${ansi(`● ${r.tunnelId}`, '1;32')}  PID=${r.pid}  生存期: ${ttlInfo}`);
+    console.log(`  目录: ${r.cwd}`);
+    console.log(`  端点: ${r.mcpUrl}`);
+    console.log('');
+  }
+}
+
+async function runInfoCommand(args) {
+  const record = resolveTunnelRecord(args._[1]);
+  const clipboardMode = normalizeClipboardMode(args.clipboard ?? process.env.CHAT_AGENT_CLIPBOARD);
+  const shouldCopy = args['no-copy'] !== 'true' && args.copy !== 'false';
+  const copyMcpMode = args.mcp === 'true';
+
+  let health = null;
+  try {
+    health = await checkRelayHealth(record.relay);
+  } catch {}
+
+  const textToCopy = copyMcpMode ? record.mcpConfigJson : record.prompt;
+  const clipboardResult = shouldCopy
+    ? copyTextToClipboard(textToCopy, { mode: clipboardMode })
+    : null;
+
+  printStatusPanel({
+    relay: record.relay,
+    mcpUrl: record.mcpUrl,
+    tunnelId: record.tunnelId,
+    token: record.token,
+    cwd: record.cwd,
+    health,
+    clipboardTool: clipboardResult,
+    autoCopy: shouldCopy,
+    ttlMs: record.ttlMs,
+    expiresAt: record.expiresAt,
+    daemon: true,
+    pid: record.pid,
+    logFile: record.logFile,
+  });
+  console.log(copyMcpMode ? record.mcpConfigJson : record.prompt);
+}
+
+async function runStopCommand(args) {
+  const target = args._[1];
+  const stopAll = args.all === 'true' || target === 'all';
+  if (stopAll) {
+    const active = listActiveTunnels();
+    if (active.length === 0) {
+      console.log('当前没有运行中的后台隧道。');
+      return;
+    }
+    for (const record of active) {
+      await stopDaemonTunnel(record);
+      console.log(`[agent] 已停止后台隧道 ${record.tunnelId} (PID ${record.pid})`);
+    }
+    return;
+  }
+
+  const record = resolveTunnelRecord(target);
+  await stopDaemonTunnel(record);
+  console.log(`[agent] 已停止后台隧道 ${record.tunnelId} (PID ${record.pid})，临时密钥已失效。`);
+}
+
+function runLogsCommand(args) {
+  const record = resolveTunnelRecord(args._[1]);
+  if (!record.logFile) {
+    console.log(`隧道 ${record.tunnelId} 未记录日志文件路径。`);
+    return;
+  }
+  console.log(`日志文件: ${record.logFile}`);
+  if (!fs.existsSync(record.logFile)) {
+    console.log('（日志文件尚未生成或已被清理）');
+    return;
+  }
+  const content = fs.readFileSync(record.logFile, 'utf8');
+  const lines = content.split(/\r?\n/).filter(Boolean);
+  const tail = lines.slice(-40);
+  if (tail.length === 0) {
+    console.log('（日志为空）');
+    return;
+  }
+  console.log('');
+  console.log(tail.join('\n'));
+}
+
+function runInternalDaemon() {
+  process.on('SIGHUP', () => {});
+
+  const relay = process.env.CHAT_AGENT_DAEMON_RELAY || '';
+  const key = process.env.CHAT_AGENT_REGISTER_KEY || '';
+  const cwd = process.env.CHAT_AGENT_DAEMON_CWD || process.cwd();
+  const shell = process.env.CHAT_AGENT_DAEMON_SHELL || undefined;
+  const rawTtlMs = process.env.CHAT_AGENT_DAEMON_TTL_MS;
+  const ttlMs = rawTtlMs ? Number(rawTtlMs) : null;
+  const logFile = process.env.CHAT_AGENT_DAEMON_LOG_FILE || '';
+  const promptInfo = readPromptTemplate();
+
+  const sendIpc = (payload) => {
+    if (typeof process.send === 'function' && process.connected) {
+      try {
+        process.send(payload);
+      } catch {}
+    }
+  };
+
+  let currentTunnelId = '';
+  let shuttingDown = false;
+  let agent = null;
+
+  const shutdown = (reason, exitCode = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`${new Date().toISOString()} [daemon] 正在关闭隧道 id=${currentTunnelId || 'unknown'} (${reason})`);
+    removeTunnelRecord(currentTunnelId);
+    const finalize = () => process.exit(exitCode);
+    if (agent) {
+      agent.stop(reason).then(finalize, finalize);
+    } else {
+      finalize();
+    }
+  };
+
+  try {
+    agent = startAgent({
+      relay,
+      key,
+      cwd,
+      shell,
+      ttlMs,
+      promptTemplate: promptInfo.template,
+      silent: true,
+      onExpire: () => shutdown('ttl expired', 0),
+      onClose: ({ code, reason, stopped, expired }) => {
+        if (!stopped && !expired) {
+          shutdown(`relay closed code=${code}${reason ? ` reason=${reason}` : ''}`, 0);
+        }
+      },
+    });
+  } catch (err) {
+    console.error(`${new Date().toISOString()} [daemon] 启动失败: ${err.message}`);
+    sendIpc({ type: 'error', message: err.message });
+    process.exit(1);
+  }
+
+  agent.ready
+    .then(async (info) => {
+      currentTunnelId = info.tunnelId;
+      let health = { activeTunnels: 1 };
+      try {
+        health = await checkRelayHealth(info.httpBase);
+      } catch {}
+
+      const record = {
+        tunnelId: info.tunnelId,
+        pid: process.pid,
+        relay: info.httpBase,
+        mcpUrl: info.mcpUrl,
+        token: info.token,
+        mcpConfigJson: info.mcpConfigJson,
+        prompt: info.prompt,
+        cwd: path.resolve(cwd),
+        hostname: os.hostname(),
+        platform: `${process.platform}-${process.arch}`,
+        startedAt: new Date().toISOString(),
+        ttlMs: info.ttlMs ?? null,
+        expiresAt: info.expiresAt ?? null,
+        logFile,
+      };
+      saveTunnelRecord(record);
+      console.log(
+        `${new Date().toISOString()} [daemon] 隧道已启动 id=${info.tunnelId} pid=${process.pid} cwd=${record.cwd}${
+          record.expiresAt ? ` expiresAt=${record.expiresAt}` : ''
+        }`
+      );
+      sendIpc({
+        type: 'ready',
+        data: {
+          ...record,
+          health,
+          promptSource:
+            promptInfo.source === 'custom' ? `自定义 (${promptInfo.path})` : '默认模板',
+        },
+      });
+      if (process.connected && typeof process.disconnect === 'function') {
+        try {
+          process.disconnect();
+        } catch {}
+      }
+    })
+    .catch((err) => {
+      console.error(`${new Date().toISOString()} [daemon] 注册失败: ${err.message}`);
+      sendIpc({ type: 'error', message: err.message });
+      process.exit(1);
+    });
+
+  process.on('SIGTERM', () => shutdown('SIGTERM', 0));
+  process.on('SIGINT', () => shutdown('SIGINT', 0));
+}
+
 if (require.main === module) {
   const args = parseArgs(process.argv.slice(2));
   const command = args._[0] || 'start';
@@ -1016,6 +1358,32 @@ if (require.main === module) {
       console.error(`[agent] ${err.message}`);
       process.exit(1);
     }
+  } else if (command === '__daemon') {
+    runInternalDaemon();
+  } else if (command === 'list' || command === 'ls' || command === 'ps') {
+    try {
+      runListCommand();
+    } catch (err) {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    }
+  } else if (command === 'info' || command === 'status' || command === 'copy') {
+    runInfoCommand(args).catch((err) => {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    });
+  } else if (command === 'stop' || command === 'kill') {
+    runStopCommand(args).catch((err) => {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    });
+  } else if (command === 'logs') {
+    try {
+      runLogsCommand(args);
+    } catch (err) {
+      console.error(`[agent] ${err.message}`);
+      process.exit(1);
+    }
   } else if (command === 'config') {
     try {
       const config = loadConfig();
@@ -1032,11 +1400,17 @@ if (require.main === module) {
     let key;
     let promptInfo;
     let clipboardMode;
+    let ttlMs = null;
+    const isDaemon = args.daemon === 'true';
     try {
       relay = args.relay ? normalizeRelayUrl(args.relay) : getConfiguredRelay({ allowEmpty: true });
       key = args.key ?? getConfiguredKey();
       promptInfo = readPromptTemplate();
       clipboardMode = normalizeClipboardMode(args.clipboard ?? process.env.CHAT_AGENT_CLIPBOARD);
+      const rawTtl = args.ttl ?? process.env.CHAT_AGENT_TTL;
+      if (rawTtl !== undefined && rawTtl !== '') {
+        ttlMs = parseDuration(rawTtl);
+      }
     } catch (err) {
       console.error(`[agent] ${err.message}`);
       process.exit(1);
@@ -1052,48 +1426,117 @@ if (require.main === module) {
       process.exit(1);
     }
 
-    const agent = startAgent({
-      relay,
-      key,
-      cwd: args.cwd,
-      shell: args.shell,
-      promptTemplate: promptInfo.template,
-      silent: true,
-    });
-
-    let shuttingDown = false;
-    let cleanupControls = () => {};
-    const shutdown = () => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      cleanupControls();
-      console.log('\n[agent] 正在关闭隧道...');
-      agent.stop().then(() => process.exit(0));
-    };
-
     const shouldCopy = args['no-copy'] !== 'true' && args.copy !== 'false';
-    agent.ready
-      .then(async ({ token, tunnelId, httpBase, mcpUrl, mcpConfigJson, prompt }) => {
-        let health = { activeTunnels: 1 };
-        try {
-          health = await checkRelayHealth(httpBase);
-        } catch {}
 
-        const clipboardResult = shouldCopy
-          ? copyTextToClipboard(prompt, { mode: clipboardMode })
-          : null;
-        printStatusPanel({
-          relay: httpBase,
-          mcpUrl,
-          tunnelId,
-          token,
-          cwd: path.resolve(args.cwd || process.cwd()),
-          health,
-          promptSource:
-            promptInfo.source === 'custom' ? `自定义 (${promptInfo.path})` : '默认模板',
-          clipboardTool: clipboardResult,
-          autoCopy: shouldCopy,
+    if (isDaemon) {
+      spawnDaemonAgent({
+        cliPath: __filename,
+        relay,
+        key,
+        cwd: args.cwd,
+        shell: args.shell,
+        ttlMs,
+      })
+        .then((info) => {
+          const clipboardResult = shouldCopy
+            ? copyTextToClipboard(info.prompt, { mode: clipboardMode })
+            : null;
+          printStatusPanel({
+            relay: info.relay,
+            mcpUrl: info.mcpUrl,
+            tunnelId: info.tunnelId,
+            token: info.token,
+            cwd: info.cwd,
+            health: info.health,
+            promptSource: info.promptSource,
+            clipboardTool: clipboardResult,
+            autoCopy: shouldCopy,
+            ttlMs: info.ttlMs,
+            expiresAt: info.expiresAt,
+            daemon: true,
+            pid: info.pid,
+            logFile: info.logFile,
+          });
+          console.log(info.prompt);
+          console.log(
+            ansi(
+              `\n── 后台隧道已启动 (PID ${info.pid})，可随时运行 chat-agent stop ${info.tunnelId} 关闭 ${'─'.repeat(8)}`,
+              '2'
+            )
+          );
+          process.exit(0);
+        })
+        .catch((err) => {
+          console.error(`[agent] 后台启动失败: ${err.message}`);
+          process.exit(1);
         });
+    } else {
+      let shuttingDown = false;
+      let cleanupControls = () => {};
+      let agent = null;
+      const shutdown = (reason = 'Host closed', message = '\n[agent] 正在关闭隧道...') => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        cleanupControls();
+        if (message) console.log(message);
+        if (agent) {
+          agent.stop(reason).then(() => process.exit(0));
+        } else {
+          process.exit(0);
+        }
+      };
+
+      agent = startAgent({
+        relay,
+        key,
+        cwd: args.cwd,
+        shell: args.shell,
+        ttlMs,
+        promptTemplate: promptInfo.template,
+        silent: true,
+        onExpire: () => {
+          if (shuttingDown) return;
+          shuttingDown = true;
+          cleanupControls();
+          console.log(`\n[agent] 隧道生存期已到 (${formatDuration(ttlMs)})，已自动关闭，临时密钥已失效。`);
+          process.exit(0);
+        },
+        onClose: ({ code, reason, stopped, expired }) => {
+          if (!stopped && !expired && !shuttingDown) {
+            shuttingDown = true;
+            cleanupControls();
+            console.log(
+              `\n[agent] 隧道已断开 (code=${code}${reason ? `, reason=${reason}` : ''})`
+            );
+            process.exit(0);
+          }
+        },
+      });
+
+      agent.ready
+        .then(async ({ token, tunnelId, httpBase, mcpUrl, mcpConfigJson, prompt, expiresAt }) => {
+          let health = { activeTunnels: 1 };
+          try {
+            health = await checkRelayHealth(httpBase);
+          } catch {}
+
+          const clipboardResult = shouldCopy
+            ? copyTextToClipboard(prompt, { mode: clipboardMode })
+            : null;
+          printStatusPanel({
+            relay: httpBase,
+            mcpUrl,
+            tunnelId,
+            token,
+            cwd: path.resolve(args.cwd || process.cwd()),
+            health,
+            promptSource:
+              promptInfo.source === 'custom' ? `自定义 (${promptInfo.path})` : '默认模板',
+            clipboardTool: clipboardResult,
+            autoCopy: shouldCopy,
+            ttlMs,
+            expiresAt,
+          });
         console.log(prompt);
         console.log(ansi(`\n── 按 Ctrl+C 或 q 关闭隧道，临时密钥将立即失效 ${'─'.repeat(16)}`, '2'));
 
@@ -1154,8 +1597,9 @@ if (require.main === module) {
         process.exit(1);
       });
 
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
+      process.on('SIGINT', () => shutdown('SIGINT'));
+      process.on('SIGTERM', () => shutdown('SIGTERM'));
+    }
   } else {
     console.error(`[agent] 未知命令: ${command}`);
     printUsage();
@@ -1175,4 +1619,6 @@ module.exports = {
   isSshSession,
   normalizeClipboardMode,
   parseArgs,
+  parseDuration,
+  formatDuration,
 };

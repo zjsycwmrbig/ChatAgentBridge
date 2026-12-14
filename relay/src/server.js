@@ -22,7 +22,40 @@ const {
 const PROTOCOL_VERSION = 2;
 const BACKPRESSURE_POLL_MS = 15;
 const BACKPRESSURE_TIMEOUT_MS = 10000;
+const MAX_SET_TIMEOUT_MS = 2147483647;
+const MIN_TUNNEL_TTL_MS = 1000;
+const MAX_TUNNEL_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 const TUNNEL_PREFIX_RE = /^\/t\/([a-f0-9]{8})(\/.*|$)/i;
+
+function scheduleLongTimeout(callback, delayMs) {
+  const targetTime = Date.now() + Math.max(0, Number(delayMs) || 0);
+  let timer = null;
+  let cancelled = false;
+  const arm = () => {
+    if (cancelled) return;
+    const remaining = targetTime - Date.now();
+    if (remaining <= 0) {
+      timer = null;
+      callback();
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      arm();
+    }, Math.min(remaining, MAX_SET_TIMEOUT_MS));
+    if (typeof timer.unref === 'function') timer.unref();
+  };
+  arm();
+  return {
+    cancel() {
+      cancelled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
+}
 
 // Lightweight .env loader (no extra dependency needed)
 function loadEnvFile(envPath) {
@@ -252,6 +285,10 @@ function createRelayServer(overrides = {}) {
     const tunnel = tunnels.get(token);
     if (!tunnel) return;
     tunnels.delete(token);
+    if (tunnel.ttlTimer) {
+      tunnel.ttlTimer.cancel();
+      tunnel.ttlTimer = null;
+    }
 
     for (const streamId of Array.from(tunnel.streams.keys())) {
       abortStream(tunnel, streamId, `Tunnel closed: ${reason}`, 503, false);
@@ -508,15 +545,38 @@ function createRelayServer(overrides = {}) {
       cwd: parsedUrl.searchParams.get('cwd') || '',
     };
 
+    const rawTtlMs = Number(parsedUrl.searchParams.get('ttlMs'));
+    const ttlMs =
+      Number.isFinite(rawTtlMs) && rawTtlMs >= MIN_TUNNEL_TTL_MS && rawTtlMs <= MAX_TUNNEL_TTL_MS
+        ? Math.round(rawTtlMs)
+        : null;
+    const expiresAt = ttlMs ? new Date(Date.now() + ttlMs).toISOString() : null;
+
     const tunnel = {
       id,
       agentWs: ws,
       createdAt: new Date().toISOString(),
+      ttlMs,
+      expiresAt,
+      ttlTimer: null,
       hostInfo,
       seq: 0,
       streams: new Map(),
       termSessions: new Map(),
     };
+
+    if (ttlMs) {
+      tunnel.ttlTimer = scheduleLongTimeout(() => {
+        if (!tunnels.has(token)) return;
+        log(`Tunnel TTL expired id=${id}`);
+        try {
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close(1000, 'Tunnel TTL expired');
+          }
+        } catch {}
+        cleanupTunnel(token, 'ttl expired');
+      }, ttlMs);
+    }
 
     ws.isAlive = true;
     ws.on('pong', () => {
@@ -525,17 +585,24 @@ function createRelayServer(overrides = {}) {
 
     tunnels.set(token, tunnel);
     log(
-      `Tunnel registered id=${id} host=${hostInfo.hostname} (${hostInfo.platform}) active=${tunnels.size}/${MAX_TUNNELS}`
+      `Tunnel registered id=${id} host=${hostInfo.hostname} (${hostInfo.platform})${
+        ttlMs ? ` ttlMs=${ttlMs}` : ''
+      } active=${tunnels.size}/${MAX_TUNNELS}`
     );
 
-    sendControl(tunnel, {
+    const registeredMsg = {
       type: 'registered',
       protocolVersion: PROTOCOL_VERSION,
       tunnelId: id,
       token,
       heartbeatMs: HEARTBEAT_MS,
       chunkSize: CHUNK_BYTES,
-    });
+    };
+    if (ttlMs) {
+      registeredMsg.ttlMs = ttlMs;
+      registeredMsg.expiresAt = expiresAt;
+    }
+    sendControl(tunnel, registeredMsg);
 
     ws.on('message', (raw, isBinary) => {
       // Binary frames: opaque HTTP response streams forwarded untouched

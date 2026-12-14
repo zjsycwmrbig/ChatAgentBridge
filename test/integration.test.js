@@ -9,7 +9,14 @@ const path = require('path');
 const zlib = require('zlib');
 
 const { createRelayServer } = require('../relay/src/server');
-const { buildInvitePrompt, startAgent } = require('../agent/src/cli');
+const { spawn } = require('child_process');
+const {
+  buildInvitePrompt,
+  formatDuration,
+  parseArgs,
+  parseDuration,
+  startAgent,
+} = require('../agent/src/cli');
 const { FRAME_TYPE, decodeFrame, encodeFrame } = require('../relay/src/frame');
 const WebSocket = require('../relay/node_modules/ws');
 
@@ -512,7 +519,188 @@ async function run() {
     assert.strictEqual(res.status, 200);
     console.log('[PASS] 18. Isolated disconnect cleanup across multiple hosts');
 
-    console.log('\nAll 18 integration tests passed!');
+    await agentB.stop();
+    agentB = null;
+    await new Promise((r) => setTimeout(r, 100));
+
+    // 19. TTL duration parsing, formatting & CLI arg parsing
+    assert.strictEqual(parseDuration('30s'), 30000);
+    assert.strictEqual(parseDuration('15m'), 15 * 60 * 1000);
+    assert.strictEqual(parseDuration('2h'), 2 * 60 * 60 * 1000);
+    assert.strictEqual(parseDuration('1h30m'), 90 * 60 * 1000);
+    assert.strictEqual(parseDuration('1d 2h 30s'), (86400 + 7200 + 30) * 1000);
+    assert.strictEqual(formatDuration(90 * 60 * 1000), '1h 30m');
+    assert.throws(() => parseDuration('30'), /带单位/);
+    assert.throws(() => parseDuration('0s'), /大于 0/);
+    assert.throws(() => parseDuration('abc'), /带单位/);
+    const parsedCli = parseArgs(['-d', '-t', '2h', '--no-copy', 'start']);
+    assert.strictEqual(parsedCli.daemon, 'true');
+    assert.strictEqual(parsedCli.ttl, '2h');
+    assert.strictEqual(parsedCli['no-copy'], 'true');
+    assert.deepStrictEqual(parsedCli._, ['start']);
+    console.log('[PASS] 19. TTL duration parsing, formatting & CLI flag parsing');
+
+    // 20. Tunnel TTL auto-expiration invalidates token and cleans up relay
+    let expiredEvent = null;
+    const ttlAgent = startAgent({
+      relay: baseUrl,
+      key: 'test-register-secret',
+      cwd: tmpDirA,
+      ttlMs: 1200,
+      silent: true,
+      onExpire: (ev) => {
+        expiredEvent = ev;
+      },
+    });
+    const ttlInfo = await ttlAgent.ready;
+    assert.strictEqual(ttlInfo.ttlMs, 1200);
+    assert.ok(ttlInfo.expiresAt);
+
+    res = await mcpCall(ttlInfo.mcpUrl, ttlInfo.token, {
+      jsonrpc: '2.0',
+      id: 80,
+      method: 'tools/call',
+      params: { name: 'host_info', arguments: {} },
+    }, { 'MCP-Protocol-Version': '2026-07-28' });
+    assert.strictEqual(res.status, 200);
+    const ttlHostInfo = JSON.parse(res.body.toString()).result.structuredContent;
+    assert.strictEqual(ttlHostInfo.ttlMs, 1200);
+    assert.ok(ttlHostInfo.expiresAt);
+
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.ok(expiredEvent, 'onExpire should be called after TTL elapses');
+    res = await mcpCall(ttlInfo.mcpUrl, ttlInfo.token, { jsonrpc: '2.0', id: 81, method: 'ping' });
+    assert.strictEqual(res.status, 401);
+    res = await httpRequest(`${baseUrl}/health`);
+    assert.strictEqual(JSON.parse(res.body.toString()).activeTunnels, 0);
+    console.log('[PASS] 20. Tunnel TTL expiration closes tunnel and invalidates token');
+
+    // 21. Background daemon mode lifecycle (start -d, list, info, MCP call, stop)
+    const cliPath = path.resolve(__dirname, '../agent/src/cli.js');
+    const daemonConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cab-daemon-cfg-'));
+    const daemonEnv = {
+      ...process.env,
+      CHAT_AGENT_CONFIG: path.join(daemonConfigDir, 'config.json'),
+      NO_COLOR: '1',
+    };
+    const runCli = (cliArgs) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [cliPath, ...cliArgs], {
+          env: daemonEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => {
+          stdout += d.toString('utf8');
+        });
+        child.stderr.on('data', (d) => {
+          stderr += d.toString('utf8');
+        });
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          reject(new Error(`CLI timed out: ${cliArgs.join(' ')}\nstdout: ${stdout}\nstderr: ${stderr}`));
+        }, 15000);
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+        child.on('close', (status) => {
+          clearTimeout(timer);
+          resolve({ status, stdout, stderr });
+        });
+      });
+
+    try {
+      const startOut = await runCli([
+        '-d',
+        '--ttl',
+        '30s',
+        '--no-copy',
+        '--relay',
+        baseUrl,
+        '--key',
+        'test-register-secret',
+        '--cwd',
+        tmpDirA,
+      ]);
+      assert.strictEqual(startOut.status, 0, `daemon start failed: ${startOut.stderr}`);
+      assert.ok(startOut.stdout.includes('DAEMON'));
+
+      const idMatch = /隧道 ID\s+([a-f0-9]{8})/.exec(startOut.stdout);
+      const tokenMatch = /临时密钥\s+(rt_[a-f0-9]{8}_[a-f0-9]{32})/.exec(startOut.stdout);
+      assert.ok(idMatch && tokenMatch, 'daemon output should include tunnelId and token');
+      const daemonId = idMatch[1];
+      const daemonToken = tokenMatch[1];
+
+      const listOut = await runCli(['list']);
+      assert.strictEqual(listOut.status, 0);
+      assert.ok(listOut.stdout.includes(daemonId));
+
+      const infoOut = await runCli(['info', daemonId, '--no-copy']);
+      assert.strictEqual(infoOut.status, 0);
+      assert.ok(infoOut.stdout.includes(daemonToken));
+
+      res = await mcpCall(`${baseUrl}/t/${daemonId}/mcp`, daemonToken, {
+        jsonrpc: '2.0',
+        id: 90,
+        method: 'tools/call',
+        params: { name: 'host_info', arguments: {} },
+      }, { 'MCP-Protocol-Version': '2026-07-28' });
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(JSON.parse(res.body.toString()).result.structuredContent.ttlMs, 30000);
+
+      const stopOut = await runCli(['stop', daemonId]);
+      assert.strictEqual(stopOut.status, 0, `daemon stop failed: ${stopOut.stderr}`);
+      await new Promise((r) => setTimeout(r, 150));
+
+      res = await mcpCall(`${baseUrl}/t/${daemonId}/mcp`, daemonToken, {
+        jsonrpc: '2.0',
+        id: 91,
+        method: 'ping',
+      });
+      assert.strictEqual(res.status, 401);
+
+      const listAfterStop = await runCli(['list']);
+      assert.strictEqual(listAfterStop.status, 0);
+      assert.ok(listAfterStop.stdout.includes('当前没有运行中的后台隧道'));
+      console.log('[PASS] 21. Background daemon CLI lifecycle (start -d, list, info, stop)');
+
+      // 22. Background daemon auto-exits when TTL expires
+      const shortOut = await runCli([
+        '-d',
+        '--ttl',
+        '2s',
+        '--no-copy',
+        '--relay',
+        baseUrl,
+        '--key',
+        'test-register-secret',
+        '--cwd',
+        tmpDirB,
+      ]);
+      assert.strictEqual(shortOut.status, 0, `short daemon start failed: ${shortOut.stderr}`);
+      const shortId = /隧道 ID\s+([a-f0-9]{8})/.exec(shortOut.stdout)[1];
+      const shortToken = /临时密钥\s+(rt_[a-f0-9]{8}_[a-f0-9]{32})/.exec(shortOut.stdout)[1];
+
+      await new Promise((r) => setTimeout(r, 2500));
+      res = await mcpCall(`${baseUrl}/t/${shortId}/mcp`, shortToken, {
+        jsonrpc: '2.0',
+        id: 92,
+        method: 'ping',
+      });
+      assert.strictEqual(res.status, 401);
+
+      const listAfterExpire = await runCli(['list']);
+      assert.strictEqual(listAfterExpire.status, 0);
+      assert.ok(listAfterExpire.stdout.includes('当前没有运行中的后台隧道'));
+      console.log('[PASS] 22. Background daemon auto-exits and cleans up after TTL expires');
+    } finally {
+      await runCli(['stop', 'all']);
+      fs.rmSync(daemonConfigDir, { recursive: true, force: true });
+    }
+
+    console.log('\nAll 22 integration tests passed!');
   } finally {
     if (agentA) await agentA.stop();
     if (agentB) await agentB.stop();

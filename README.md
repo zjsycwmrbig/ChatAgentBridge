@@ -27,6 +27,8 @@ ChatAgentBridge/
 │   └── src/
 │       ├── cli.js             # 全局命令 chat-agent、状态面板与交互终端
 │       ├── config.js          # 配置与自定义提示词模板管理
+│       ├── daemon.js          # 后台守护进程启停与本地隧道状态管理
+│       ├── ttl.js             # 隧道生存期解析、格式化与长定时器
 │       ├── frame.js           # 与 relay/src/frame.js 保持逐字节一致
 │       ├── host-ops.js        # 命令执行（头尾截断 + 断连终止进程树）与文本读写
 │       ├── http-handler.js    # 隧道虚拟 HTTP 路由、流式文件传输与 gzip 透传
@@ -80,10 +82,27 @@ chat-agent
 | `r` | 刷新中转站状态和活跃隧道数 |
 | `q` / `Ctrl+C` | 关闭隧道并立即失效临时密钥 |
 
+### 后台运行与指定生存期（TTL）
+
+如果不希望占用前台终端，或需要定时自动回收临时密钥，可使用 `-d` / `--daemon` 与 `-t` / `--ttl`（支持 `s`、`m`、`h`、`d` 组合，如 `30m`、`2h`、`1h30m`、`1d`）：
+
+```bash
+chat-agent -d --ttl 2h                     # 后台启动隧道，2 小时后自动关闭并失效密钥
+chat-agent --ttl 30m                       # 前台启动隧道，30 分钟后自动关闭
+chat-agent list                            # 查看运行中的后台隧道（别名: ls, ps）
+chat-agent info [tunnelId]                 # 查看并复制后台隧道接入信息（--mcp 复制 JSON）
+chat-agent stop [tunnelId|all]             # 停止指定或全部后台隧道（别名: kill）
+chat-agent logs [tunnelId]                 # 查看后台隧道日志路径与尾部日志
+```
+
+后台模式会在当前终端等待注册完成并自动复制接入信息后退出，进程独立驻留后台，状态保存在 `~/.config/chat-agent-bridge/tunnels/`（权限 `0600`）。中转站与主机端同时支持生存期到期自动清理（老版本中转站也可仅靠主机端自动到期，完全向后兼容）。
+
 常用子命令与参数：
 
 ```bash
 chat-agent --cwd /path/to/project          # 临时指定工作目录
+chat-agent -d / --daemon                   # 后台守护模式运行隧道
+chat-agent -t / --ttl <时长>               # 指定隧道生存期（也可通过 CHAT_AGENT_TTL 设置默认值）
 chat-agent --clipboard <auto|osc52|local>  # 指定剪贴板模式（SSH 下 auto 优先 OSC 52）
 chat-agent --no-copy                       # 关闭启动时自动复制
 chat-agent relay [URL|reset]               # 查看、切换或清除已保存的中转节点
@@ -92,7 +111,7 @@ chat-agent prompt [show|edit|set|reset]    # 自定义提示词模板
 chat-agent config                          # 查看非敏感配置
 ```
 
-默认提示词已内联精简工具签名、批处理/`gzip`/快照协作约定与当前仓库文件快照（`{{repoSummary}}`），减少首次连接的协议探测轮次。可用变量：`{{relay}}`、`{{mcpUrl}}`、`{{fileBaseUrl}}`、`{{tunnelId}}`、`{{token}}`、`{{authHeader}}`、`{{mcpConfigJson}}`、`{{cwd}}`、`{{hostname}}`、`{{platform}}`、`{{guideUrl}}`、`{{repoSummary}}`。
+默认提示词已内联精简工具签名、批处理/`gzip`/快照协作约定与当前仓库文件快照（`{{repoSummary}}`），减少首次连接的协议探测轮次。可用变量：`{{relay}}`、`{{mcpUrl}}`、`{{fileBaseUrl}}`、`{{tunnelId}}`、`{{token}}`、`{{authHeader}}`、`{{mcpConfigJson}}`、`{{cwd}}`、`{{hostname}}`、`{{platform}}`、`{{guideUrl}}`、`{{ttl}}`、`{{expiresAt}}`、`{{repoSummary}}`。
 
 ## Gemini 工作区用户脚本（自动允许 + 对话分区，可选）
 

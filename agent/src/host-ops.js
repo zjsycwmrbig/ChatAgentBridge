@@ -103,7 +103,14 @@ function killProcessTree(child) {
   forceTimer.unref();
 }
 
-function createHostOps({ baseCwd, createdAt, tunnelId, protocolVersion = 2 }) {
+function createHostOps({
+  baseCwd,
+  createdAt,
+  tunnelId,
+  protocolVersion = 2,
+  ttlMs = null,
+  expiresAt = null,
+}) {
   const hostMeta = {
     hostname: os.hostname(),
     platform: `${process.platform}-${process.arch}`,
@@ -111,13 +118,16 @@ function createHostOps({ baseCwd, createdAt, tunnelId, protocolVersion = 2 }) {
   };
 
   function getHostInfo() {
-    return {
+    const info = {
       ok: true,
       createdAt,
       tunnelId: tunnelId || null,
       protocolVersion,
       host: { ...hostMeta },
     };
+    if (ttlMs !== null && ttlMs !== undefined) info.ttlMs = ttlMs;
+    if (expiresAt) info.expiresAt = expiresAt;
+    return info;
   }
 
   function resolvePath(targetPath) {
