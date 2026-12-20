@@ -70,6 +70,8 @@ function saveTunnelHistory(records, historyPath = getTunnelHistoryPath()) {
   if (!historyPath) return;
   const sanitized = records.slice(0, MAX_TUNNEL_HISTORY).map((r) => ({
     tunnelId: r.tunnelId,
+    token: r.token || '',
+    host: r.host || 'local',
     cwd: r.cwd || '',
     mcpUrl: r.mcpUrl || '',
     relay: r.relay || '',
@@ -119,6 +121,7 @@ function enrichTunnelStatus(rec, { isActive, now = Date.now() }) {
 
   return {
     tunnelId: rec.tunnelId,
+    host: rec.host || 'local',
     cwd: rec.cwd || '',
     mcpUrl: rec.mcpUrl || '',
     relay: rec.relay || '',
@@ -130,6 +133,7 @@ function enrichTunnelStatus(rec, { isActive, now = Date.now() }) {
     status,
     stoppedAt,
     updatedAt: new Date(now).toISOString(),
+    hasResumeToken: Boolean(rec.token),
     prompt: isActive ? (rec.prompt || '') : '',
   };
 }
@@ -140,11 +144,16 @@ function buildTunnelsSnapshot({ listTunnelsFn, historyPath = getTunnelHistoryPat
   const liveMap = new Map();
   const activeList = [];
 
+  const prevById = new Map(prevHistory.map((r) => [r.tunnelId, r]));
+  const persistList = [];
+
   for (const t of liveRaw) {
     if (!t || !t.tunnelId) continue;
-    const enriched = enrichTunnelStatus(t, { isActive: true, now });
+    const token = t.token || (prevById.get(t.tunnelId) && prevById.get(t.tunnelId).token) || '';
+    const enriched = enrichTunnelStatus({ ...t, token }, { isActive: true, now });
     liveMap.set(enriched.tunnelId, enriched);
     activeList.push(enriched);
+    persistList.push({ ...enriched, token });
   }
 
   const historyList = [];
@@ -152,12 +161,14 @@ function buildTunnelsSnapshot({ listTunnelsFn, historyPath = getTunnelHistoryPat
   for (const old of prevHistory) {
     if (!old || !old.tunnelId || seen.has(old.tunnelId)) continue;
     seen.add(old.tunnelId);
-    historyList.push(enrichTunnelStatus(old, { isActive: false, now }));
+    const enriched = enrichTunnelStatus(old, { isActive: false, now });
+    historyList.push(enriched);
+    persistList.push({ ...enriched, token: old.token || '' });
   }
 
-  // Persist merged ledger (active first, then recent inactive)
+  // Persist merged ledger (with server-side token for 0o600 same-credential revival)
   try {
-    saveTunnelHistory([...activeList, ...historyList], historyPath);
+    saveTunnelHistory(persistList, historyPath);
   } catch {}
 
   const stats = {
@@ -328,6 +339,147 @@ function listRemoteSshDirs(alias) {
   });
 }
 
+const IGNORED_SSH_ALIASES = new Set(['github.com', 'gitlab.com', 'bitbucket.org', 'ssh.github.com']);
+const SSH_PROBE_TTL_MS = 5 * 60 * 1000;
+let sshProbeCache = { fetchedAt: 0, hosts: [] };
+
+function runSshCommand(alias, remoteCmd, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    if (!/^[a-zA-Z0-9._-]+$/.test(String(alias || ''))) {
+      return reject(Object.assign(new Error('Invalid SSH host alias'), { status: 400 }));
+    }
+    execFile(
+      'ssh',
+      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4', alias, remoteCmd],
+      { timeout: timeoutMs, maxBuffer: 512 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) {
+          return reject(
+            Object.assign(new Error(String(stderr || err.message || `SSH ${alias} 执行失败`).trim()), { status: 502 })
+          );
+        }
+        resolve(String(stdout || ''));
+      }
+    );
+  });
+}
+
+async function probeSshChatAgentHosts(sshConfigPath, { forceRefresh = false } = {}) {
+  if (!forceRefresh && sshProbeCache.fetchedAt && Date.now() - sshProbeCache.fetchedAt < SSH_PROBE_TTL_MS) {
+    return sshProbeCache.hosts;
+  }
+  const rawHosts = discoverSshHosts(sshConfigPath).filter(
+    (h) => !IGNORED_SSH_ALIASES.has(String(h.alias || '').toLowerCase())
+  );
+  const results = [];
+  const concurrency = 5;
+  let idx = 0;
+  async function worker() {
+    while (idx < rawHosts.length) {
+      const h = rawHosts[idx++];
+      try {
+        const out = await runSshCommand(
+          h.alias,
+          'BIN=$(command -v chat-agent || [ -x "$HOME/.local/bin/chat-agent" ] && echo "$HOME/.local/bin/chat-agent" || [ -x /usr/local/bin/chat-agent ] && echo /usr/local/bin/chat-agent); [ -n "$BIN" ] && printf "OK|%s|%s\n" "$BIN" "$(hostname)"',
+          5000
+        );
+        const line = out.trim().split(/\r?\n/).find((l) => l.startsWith('OK|'));
+        if (line) {
+          const parts = line.split('|');
+          results.push({
+            id: h.alias,
+            alias: h.alias,
+            label: h.alias,
+            type: 'ssh',
+            hostName: h.hostName || '',
+            hostname: parts[2] || h.alias,
+            chatAgentBin: parts[1] || 'chat-agent',
+            online: true,
+          });
+        }
+      } catch {
+        // Host unreachable or chat-agent not installed — skip
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, rawHosts.length) }, () => worker()));
+  sshProbeCache = { fetchedAt: Date.now(), hosts: results };
+  return results;
+}
+
+async function listRemoteSshSkills(alias) {
+  const jsCode = [
+    'const fs=require("fs"),path=require("path"),os=require("os");',
+    'const roots=[path.join(os.homedir(),".gemini","antigravity","skills"),path.join(os.homedir(),".gemini","config","skills")];',
+    'const out=[],seen=new Set();',
+    'for(const r of roots){if(!fs.existsSync(r))continue;for(const e of fs.readdirSync(r,{withFileTypes:true})){if(!e.isDirectory()&&!e.isSymbolicLink())continue;const md=path.join(r,e.name,"SKILL.md");if(!fs.existsSync(md)||seen.has(e.name))continue;seen.add(e.name);const raw=fs.readFileSync(md,"utf8").slice(0,1200);const dm=/description:\s*(.+)/i.exec(raw);out.push({name:e.name,scope:"global",description:dm?dm[1].trim().replace(/^[\x27\x22]|[\x27\x22]$/g,""):""});}}',
+    'console.log(JSON.stringify(out));',
+  ].join('');
+  const b64 = Buffer.from(jsCode, 'utf8').toString('base64');
+  try {
+    const out = await runSshCommand(alias, `node -e "eval(Buffer.from('${b64}','base64').toString())"`, 7000);
+    const parsed = JSON.parse(out.trim() || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function readRemoteSshSkill(alias, skillName) {
+  const safeName = String(skillName || '').replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!safeName) throw Object.assign(new Error('Invalid skill name'), { status: 400 });
+  const cmd = `for r in "$HOME/.gemini/antigravity/skills" "$HOME/.gemini/config/skills"; do [ -f "$r/${safeName}/SKILL.md" ] && cat "$r/${safeName}/SKILL.md" && exit 0; done; exit 1`;
+  const content = await runSshCommand(alias, cmd, 7000);
+  return { name: safeName, scope: 'global', description: '', content };
+}
+
+async function getRemoteSshTunnels(alias) {
+  const script = [
+    'node -e "',
+    'const fs=require(\"fs\"),path=require(\"path\"),os=require(\"os\");',
+    'const dir=path.join(os.homedir(),\".config\",\"chat-agent-bridge\",\"tunnels\");',
+    'const out=[];',
+    'if(fs.existsSync(dir)){for(const f of fs.readdirSync(dir)){if(!f.endsWith(\".json\"))continue;try{const r=JSON.parse(fs.readFileSync(path.join(dir,f),\"utf8\"));if(r&&r.pid){try{process.kill(Number(r.pid),0);out.push(r);}catch{}}}catch{}}}',
+    'console.log(JSON.stringify(out));"',
+  ].join('');
+  const out = await runSshCommand(alias, script, 7000);
+  const raw = JSON.parse(out.trim() || '[]');
+  const now = Date.now();
+  const tunnels = (Array.isArray(raw) ? raw : []).map((t) =>
+    enrichTunnelStatus({ ...t, host: alias }, { isActive: true, now })
+  );
+  const stats = {
+    running: tunnels.filter((t) => t.status === 'running').length,
+    expiring: tunnels.filter((t) => t.status === 'expiring').length,
+    expired: 0,
+    stopped: 0,
+    active: tunnels.length,
+    total: tunnels.length,
+  };
+  return { now: new Date(now).toISOString(), stats, tunnels, history: [] };
+}
+
+function shellEscapeSingle(s) {
+  return `'${String(s || '').replace(/'/g, `'\''`)}'`;
+}
+
+async function startRemoteSshTunnel(alias, { cwd, ttl }) {
+  const ttlArg = ttl ? `--ttl ${shellEscapeSingle(ttl)}` : '';
+  const cmd = `chat-agent start -d --cwd ${shellEscapeSingle(cwd)} ${ttlArg}`;
+  await runSshCommand(alias, cmd, 18000);
+  const snap = await getRemoteSshTunnels(alias);
+  const hit = snap.tunnels.find((t) => t.cwd === cwd) || snap.tunnels[snap.tunnels.length - 1] || null;
+  if (!hit) throw Object.assign(new Error(`SSH ${alias} 启动隧道后未读取到隧道记录`), { status: 502 });
+  return hit;
+}
+
+async function stopRemoteSshTunnel(alias, tunnelId) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(String(tunnelId || ''))) {
+    throw Object.assign(new Error('Invalid tunnelId'), { status: 400 });
+  }
+  await runSshCommand(alias, `chat-agent stop ${tunnelId}`, 10000);
+}
+
 function listKnownProjects() {
   const active = listActiveTunnels().map((t) => t.cwd).filter(Boolean);
   const saved = loadSavedProjects();
@@ -470,7 +622,7 @@ function createLocalBridgeServer(options = {}) {
         return sendJson(res, 200, {
           ok: true,
           service: 'chat-agent-local-bridge',
-          version: '1.2.0',
+          version: '1.3.0',
           hostname: os.hostname(),
           platform: `${process.platform}-${process.arch}`,
           port: addr && typeof addr === 'object' ? addr.port : startPort,
@@ -479,8 +631,29 @@ function createLocalBridgeServer(options = {}) {
         });
       }
 
+      if (method === 'GET' && pathname === '/hosts') {
+        const forceRefresh = parsedUrl.searchParams.get('refresh') === '1';
+        const sshHosts = options.probeSshHostsFn
+          ? await options.probeSshHostsFn(options.sshConfigPath, { forceRefresh })
+          : await probeSshChatAgentHosts(options.sshConfigPath, { forceRefresh });
+        const hosts = [
+          {
+            id: 'local',
+            label: `本机 (${os.hostname()})`,
+            hostname: os.hostname(),
+            type: 'local',
+            online: true,
+          },
+          ...sshHosts,
+        ];
+        return sendJson(res, 200, { ok: true, hostname: os.hostname(), count: hosts.length, hosts });
+      }
+
       if (method === 'GET' && pathname === '/ssh-hosts') {
-        const hosts = discoverSshHosts(options.sshConfigPath);
+        const forceRefresh = parsedUrl.searchParams.get('refresh') === '1';
+        const hosts = options.probeSshHostsFn
+          ? await options.probeSshHostsFn(options.sshConfigPath, { forceRefresh })
+          : await probeSshChatAgentHosts(options.sshConfigPath, { forceRefresh });
         return sendJson(res, 200, {
           ok: true,
           hostname: os.hostname(),
@@ -497,17 +670,38 @@ function createLocalBridgeServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/projects') {
+        const hostId = String(parsedUrl.searchParams.get('host') || 'local').trim() || 'local';
+        if (hostId !== 'local') {
+          const dirs = await listRemoteSshDirs(hostId);
+          return sendJson(res, 200, { ok: true, host: hostId, hostname: hostId, projects: dirs });
+        }
         return sendJson(res, 200, {
           ok: true,
+          host: 'local',
           hostname: os.hostname(),
           projects: listKnownProjects(),
         });
       }
 
       if (method === 'GET' && pathname === '/tunnels') {
+        const hostId = String(parsedUrl.searchParams.get('host') || 'local').trim() || 'local';
+        if (hostId !== 'local') {
+          const snapshot = await getRemoteSshTunnels(hostId);
+          return sendJson(res, 200, {
+            ok: true,
+            host: hostId,
+            hostname: hostId,
+            now: snapshot.now,
+            count: snapshot.tunnels.length,
+            stats: snapshot.stats,
+            tunnels: snapshot.tunnels,
+            history: snapshot.history,
+          });
+        }
         const snapshot = buildTunnelsSnapshot({ listTunnelsFn, historyPath });
         return sendJson(res, 200, {
           ok: true,
+          host: 'local',
           hostname: os.hostname(),
           now: snapshot.now,
           count: snapshot.tunnels.length,
@@ -525,6 +719,13 @@ function createLocalBridgeServer(options = {}) {
 
       if (method === 'POST' && pathname === '/tunnels/start') {
         const body = await readJsonBody(req);
+        const hostId = String(body.host || 'local').trim() || 'local';
+        if (hostId !== 'local') {
+          const remoteCwd = String(body.cwd || '').trim();
+          if (!remoteCwd) return sendJson(res, 400, { ok: false, error: 'cwd is required' });
+          const tunnel = await startRemoteSshTunnel(hostId, { cwd: remoteCwd, ttl: body.ttl || '2h' });
+          return sendJson(res, 200, { ok: true, host: hostId, tunnel });
+        }
         const rawCwd = expandHome(body.cwd);
         if (!rawCwd) {
           return sendJson(res, 400, { ok: false, error: 'cwd is required' });
@@ -571,6 +772,8 @@ function createLocalBridgeServer(options = {}) {
         const enriched = enrichTunnelStatus(
           {
             tunnelId: info.tunnelId,
+            token: info.token || '',
+            host: 'local',
             cwd: info.cwd || resolvedCwd,
             mcpUrl: info.mcpUrl,
             relay: info.relay || relay,
@@ -583,7 +786,7 @@ function createLocalBridgeServer(options = {}) {
         );
         try {
           const prev = loadTunnelHistory(historyPath).filter((r) => r.tunnelId !== enriched.tunnelId);
-          saveTunnelHistory([enriched, ...prev], historyPath);
+          saveTunnelHistory([{ ...enriched, token: info.token || '' }, ...prev], historyPath);
         } catch {}
 
         return sendJson(res, 200, {
@@ -592,9 +795,91 @@ function createLocalBridgeServer(options = {}) {
         });
       }
 
+      const reviveMatch = /^\/tunnels\/([a-zA-Z0-9_-]+)\/revive$/.exec(pathname);
+      if (method === 'POST' && reviveMatch) {
+        const targetId = reviveMatch[1];
+        const body = await readJsonBody(req);
+        const hostId = String(body.host || 'local').trim() || 'local';
+        if (hostId !== 'local') {
+          const remoteCwd = String(body.cwd || '').trim();
+          if (!remoteCwd) return sendJson(res, 400, { ok: false, error: 'cwd is required for SSH tunnel reconnect' });
+          const tunnel = await startRemoteSshTunnel(hostId, { cwd: remoteCwd, ttl: body.ttl || '2h' });
+          return sendJson(res, 200, { ok: true, host: hostId, revived: tunnel.tunnelId === targetId, tunnel });
+        }
+
+        // Check if already running
+        const liveExisting = (listTunnelsFn() || []).find((t) => t.tunnelId === targetId);
+        if (liveExisting) {
+          const enriched = enrichTunnelStatus(liveExisting, { isActive: true, now: Date.now() });
+          return sendJson(res, 200, { ok: true, reused: true, revived: true, tunnel: enriched });
+        }
+
+        const hist = loadTunnelHistory(historyPath);
+        const saved = hist.find((r) => r.tunnelId === targetId);
+        const targetCwd = expandHome(body.cwd || (saved && saved.cwd) || '');
+        if (!targetCwd) {
+          return sendJson(res, 404, { ok: false, error: `Tunnel ${targetId} not found in history` });
+        }
+        const resolvedCwd = path.resolve(targetCwd);
+        const relay = relayOverride || (saved && saved.relay) || getConfiguredRelay({ allowEmpty: true });
+        const key = keyOverride ?? getConfiguredKey();
+        if (!relay) return sendJson(res, 400, { ok: false, error: 'Relay URL is not configured' });
+        if (!key) return sendJson(res, 400, { ok: false, error: 'Register key is not configured' });
+
+        let ttlMs = saved && saved.ttlMs !== undefined ? saved.ttlMs : parseDuration('2h');
+        if (body.ttl === 'none' || body.ttl === '' || body.ttl === 0 || body.ttl === null) {
+          ttlMs = null;
+        } else if (body.ttl !== undefined) {
+          ttlMs = parseDuration(String(body.ttl));
+        }
+
+        const resumeToken = (saved && saved.token) || '';
+        const info = await spawnTunnelFn({
+          cliPath,
+          relay,
+          key,
+          cwd: resolvedCwd,
+          ttlMs,
+          skillsEnabled: true,
+          resumeToken,
+        });
+        const now = Date.now();
+        const enriched = enrichTunnelStatus(
+          {
+            tunnelId: info.tunnelId,
+            token: info.token || resumeToken,
+            host: 'local',
+            cwd: info.cwd || resolvedCwd,
+            mcpUrl: info.mcpUrl,
+            relay: info.relay || relay,
+            startedAt: info.startedAt || new Date(now).toISOString(),
+            expiresAt: info.expiresAt || null,
+            ttlMs: info.ttlMs ?? ttlMs,
+            prompt: info.prompt || '',
+          },
+          { isActive: true, now }
+        );
+        try {
+          const prev = loadTunnelHistory(historyPath).filter((r) => r.tunnelId !== enriched.tunnelId);
+          saveTunnelHistory([{ ...enriched, token: info.token || resumeToken }, ...prev], historyPath);
+        } catch {}
+
+        return sendJson(res, 200, {
+          ok: true,
+          revived: Boolean(resumeToken && enriched.tunnelId === targetId),
+          tunnel: enriched,
+        });
+      }
+
       const stopMatch = /^\/tunnels\/([a-zA-Z0-9_-]+)\/stop$/.exec(pathname);
       if (method === 'POST' && stopMatch) {
         const targetId = stopMatch[1];
+        const body = await readJsonBody(req);
+        const hostId = String(body.host || 'local').trim() || 'local';
+        if (hostId !== 'local') {
+          await stopRemoteSshTunnel(hostId, targetId);
+          return sendJson(res, 200, { ok: true, host: hostId, stopped: targetId, status: 'stopped' });
+        }
         const record = resolveTunnelFn(targetId);
         await stopTunnelFn(record);
         try {
@@ -623,6 +908,11 @@ function createLocalBridgeServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/skills') {
+        const hostId = String(parsedUrl.searchParams.get('host') || 'local').trim() || 'local';
+        if (hostId !== 'local') {
+          const skills = await listRemoteSshSkills(hostId);
+          return sendJson(res, 200, { ok: true, host: hostId, hostname: hostId, count: skills.length, skills });
+        }
         const rawCwd = expandHome(parsedUrl.searchParams.get('cwd') || '');
         const scanCwd = rawCwd ? path.resolve(rawCwd) : os.homedir();
         const skills = discoverAntigravitySkills(scanCwd, { homeDir: skillsHomeDir }).map((s) => ({
@@ -644,6 +934,11 @@ function createLocalBridgeServer(options = {}) {
       const skillMatch = /^\/skills\/([^/]+)$/.exec(pathname);
       if (method === 'GET' && skillMatch) {
         const targetName = decodeURIComponent(skillMatch[1]).trim().toLowerCase();
+        const hostId = String(parsedUrl.searchParams.get('host') || 'local').trim() || 'local';
+        if (hostId !== 'local') {
+          const skill = await readRemoteSshSkill(hostId, targetName);
+          return sendJson(res, 200, { ok: true, host: hostId, skill });
+        }
         const rawCwd = expandHome(parsedUrl.searchParams.get('cwd') || '');
         const scanCwd = rawCwd ? path.resolve(rawCwd) : os.homedir();
         const discovered = discoverAntigravitySkills(scanCwd, { homeDir: skillsHomeDir });

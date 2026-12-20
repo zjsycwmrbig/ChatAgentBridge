@@ -538,7 +538,19 @@ function createRelayServer(overrides = {}) {
   });
 
   registerWss.on('connection', (ws, req, parsedUrl) => {
-    const { id, token } = generateTunnelCredentials();
+    const rawResume = String(parsedUrl.searchParams.get('resumeToken') || '').trim();
+    const resumeMatch = /^rt_([0-9a-f]{8})_([0-9a-f]{32})$/.exec(rawResume);
+    let id;
+    let token;
+    if (resumeMatch) {
+      if (tunnels.has(rawResume)) {
+        cleanupTunnel(rawResume, 'resumed by agent');
+      }
+      id = resumeMatch[1];
+      token = rawResume;
+    } else {
+      ({ id, token } = generateTunnelCredentials());
+    }
     const hostInfo = {
       hostname: parsedUrl.searchParams.get('hostname') || 'unknown',
       platform: parsedUrl.searchParams.get('platform') || 'unknown',

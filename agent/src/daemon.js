@@ -147,7 +147,7 @@ async function stopDaemonTunnel(record, options = {}) {
   removeTunnelRecord(record.tunnelId);
 }
 
-function spawnDaemonAgent({ cliPath, relay, key, cwd, shell, ttlMs, skillsEnabled = true, timeoutMs = 15000 }) {
+function spawnDaemonAgent({ cliPath, relay, key, cwd, shell, ttlMs, skillsEnabled = true, resumeToken = '', timeoutMs = 15000 }) {
   const dir = ensureTunnelsDir();
   const logFile = path.join(
     dir,
@@ -179,6 +179,11 @@ function spawnDaemonAgent({ cliPath, relay, key, cwd, shell, ttlMs, skillsEnable
     env.CHAT_AGENT_DAEMON_NO_SKILLS = '1';
   } else {
     delete env.CHAT_AGENT_DAEMON_NO_SKILLS;
+  }
+  if (resumeToken && /^rt_[0-9a-f]{8}_[0-9a-f]{32}$/.test(String(resumeToken).trim())) {
+    env.CHAT_AGENT_DAEMON_RESUME_TOKEN = String(resumeToken).trim();
+  } else {
+    delete env.CHAT_AGENT_DAEMON_RESUME_TOKEN;
   }
 
   return new Promise((resolve, reject) => {

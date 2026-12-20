@@ -693,6 +693,10 @@ function startAgent(options = {}) {
   if (ttlMs) {
     query.set('ttlMs', String(ttlMs));
   }
+  const resumeToken = String(options.resumeToken || '').trim();
+  if (/^rt_[0-9a-f]{8}_[0-9a-f]{32}$/.test(resumeToken)) {
+    query.set('resumeToken', resumeToken);
+  }
 
   const registerUrl = `${wsBase}/register?${query.toString()}`;
   const terms = new Map();
@@ -1375,6 +1379,7 @@ function runInternalDaemon() {
   const rawTtlMs = process.env.CHAT_AGENT_DAEMON_TTL_MS;
   const ttlMs = rawTtlMs ? Number(rawTtlMs) : null;
   const skillsEnabled = process.env.CHAT_AGENT_DAEMON_NO_SKILLS !== '1';
+  const resumeToken = process.env.CHAT_AGENT_DAEMON_RESUME_TOKEN || '';
   const logFile = process.env.CHAT_AGENT_DAEMON_LOG_FILE || '';
   const promptInfo = readPromptTemplate();
 
@@ -1410,6 +1415,7 @@ function runInternalDaemon() {
       cwd,
       shell,
       ttlMs,
+      resumeToken,
       promptTemplate: promptInfo.template,
       silent: true,
       onExpire: () => shutdown('ttl expired', 0),

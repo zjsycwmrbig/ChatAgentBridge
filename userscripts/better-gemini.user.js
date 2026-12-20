@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.6.0
+// @version      2.7.0
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.6.0';
+  const VERSION = '2.7.0';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -137,6 +137,7 @@
     bridgeConvBindings: 'gemini_helper_bridge_conv_bindings',
     bridgeTunnelCache: 'gemini_helper_bridge_tunnel_cache',
     bridgeFavFolders: 'gemini_helper_bridge_fav_folders',
+    bridgeSelectedHost: 'gemini_helper_bridge_selected_host',
     enabled: 'gemini_auto_allow_enabled',
     allowUnsafe: 'gemini_auto_allow_unsafe',
     keepAliveRender: 'gemini_auto_allow_keep_alive_render',
@@ -4774,7 +4775,7 @@
     host.id = ROOT_ID;
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const styleEl = document.createElement('style');
-    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.bc-fab-wrap {\n  position: fixed; z-index: 2147483644; pointer-events: auto;\n  display: inline-flex; flex-direction: row; align-items: flex-end; gap: 8px;\n}\n.bc-fab-wrap[data-dir="left"] { flex-direction: row-reverse; }\n.bc-fab {\n  display: inline-flex; flex-direction: column; align-items: center; justify-content: center;\n  gap: 5px; width: 14px; height: 58px; padding: 0; user-select: none;\n  border-radius: 999px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text);\n  cursor: pointer; box-shadow: var(--shadow-sm); backdrop-filter: blur(14px);\n  opacity: 0.78;\n  transition: width .22s var(--ease), height .22s var(--ease), opacity .2s, border-color .2s, box-shadow .2s;\n}\n.bc-fab:hover, .bc-fab-wrap:hover .bc-fab, .bc-fab-wrap[data-open="true"] .bc-fab {\n  width: 20px; height: 66px; opacity: 1; border-color: var(--primary);\n  box-shadow: 0 8px 24px rgba(0,0,0,0.36), 0 0 0 1px var(--primary);\n}\n.bc-fab-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; background: var(--muted); transition: background .2s, box-shadow .2s; }\n.bc-fab-dot[data-state="online"] { background: var(--on); box-shadow: 0 0 0 2px var(--on-soft); animation: bcFabPulse 2.2s ease-in-out infinite; }\n.bc-fab-dot[data-state="expiring"] { background: #f59e0b; box-shadow: 0 0 0 2px rgba(245,158,11,0.22); }\n.bc-fab-dot[data-state="offline"] { background: var(--danger); }\n.bc-fab-dot[data-state="idle"] { background: var(--primary); }\n.bc-fab-pill-bar { width: 3px; height: 22px; border-radius: 999px; background: var(--muted); opacity: 0.55; transition: background .2s, height .22s var(--ease), opacity .2s; }\n.bc-fab-wrap:hover .bc-fab-pill-bar, .bc-fab-wrap[data-open="true"] .bc-fab-pill-bar { height: 28px; opacity: 0.95; }\n.bc-fab-pill-bar[data-state="online"] { background: var(--on); opacity: 0.85; }\n.bc-fab-pill-bar[data-state="expiring"] { background: #f59e0b; opacity: 0.9; }\n.bc-fab-pill-bar[data-state="offline"] { background: var(--danger); opacity: 0.8; }\n.bc-fab-pill-bar[data-state="idle"] { background: var(--primary); opacity: 0.75; }\n@keyframes bcFabPulse { 0%,100% { box-shadow: 0 0 0 2px var(--on-soft); } 50% { box-shadow: 0 0 0 4px rgba(52,211,153,0.08); } }\n.bc-fab-pop {\n  width: min(332px, 84vw); max-height: 430px; padding: 10px; border-radius: 14px;\n  border: 1px solid var(--border-strong); background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n  display: flex; flex-direction: column; gap: 8px;\n  opacity: 0; transform: translateX(-10px) scale(0.96); transform-origin: left bottom;\n  pointer-events: none; visibility: hidden;\n  transition: opacity .2s var(--ease), transform .22s var(--ease), visibility .2s;\n}\n.bc-fab-wrap[data-dir="left"] .bc-fab-pop { transform: translateX(10px) scale(0.96); transform-origin: right bottom; }\n.bc-fab-pop[data-open="true"] {\n  opacity: 1; transform: translateX(0) scale(1); pointer-events: auto; visibility: visible;\n}\n.bc-fab-tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 3px; padding: 2px; border-radius: 9px; background: var(--card); border: 1px solid var(--border); }\n.bc-fab-tab { border: none; background: transparent; color: var(--muted); font-size: 11px; padding: 4px 4px; border-radius: 7px; cursor: pointer; transition: background .15s, color .15s; }\n.bc-fab-tab[data-active="true"] { background: var(--active-bg); color: var(--primary); font-weight: 600; }\n.bc-fab-search {\n  width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 8px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: 11.5px; outline: none;\n}\n.bc-fab-search:focus { border-color: var(--primary); }\n.bc-fab-sec { font-size: 10px; font-weight: 600; color: var(--muted); padding: 2px 2px 0; display: flex; justify-content: space-between; }\n.bc-fab-list { display: flex; flex-direction: column; gap: 5px; max-height: 290px; overflow-y: auto; padding-right: 2px; }\n.bc-fab-row {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 9px; background: var(--card); border: 1px solid var(--border);\n  font-size: 11.5px; cursor: pointer; transition: background .15s, border-color .15s;\n}\n.bc-fab-row:hover { background: var(--card-hover); border-color: var(--primary); }\n.bc-fab-row-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }\n.bc-fab-row-top { display: flex; align-items: center; gap: 5px; min-width: 0; }\n.bc-fab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; }\n.bc-fab-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }\n.bc-fab-star { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 3px; line-height: 1; flex-shrink: 0; }\n.bc-fab-star[data-fav="true"] { color: #f59e0b; }\n.bc-fab-star:hover { transform: scale(1.15); }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; font-weight: 600; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-warn { background: rgba(245,158,11,0.16); color: #f59e0b; }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n.bc-fab-tag.is-muted { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }\n.tunnels-summary { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border-radius: 11px; background: var(--card); border: 1px solid var(--border); }\n.tunnels-stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }\n.tunnels-stat-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 4px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); }\n.tunnels-stat-val { font-size: calc(14px * var(--fs, 1)); font-weight: 700; font-variant-numeric: tabular-nums; }\n.tunnels-stat-lbl { font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-card { display: flex; flex-direction: column; gap: 5px; padding: 8px 9px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); font-size: calc(11px * var(--fs, 1)); }\n.bridge-tunnel-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.bridge-tunnel-sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-conv { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; max-width: 100%; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--primary); font-size: calc(10.5px * var(--fs, 1)); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-tunnel-conv:hover { border-color: var(--primary); background: var(--active-bg); }\n.conv-tag.tunnel-on { background: var(--on-soft); color: var(--on); border-color: rgba(52,211,153,0.35); }\n.conv-tag.tunnel-off { background: var(--card); color: var(--muted); border-color: var(--border); }\n.bc-fab-row-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }\n.bc-fab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
+    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.handle-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: auto; }\n.shell[data-side="left"] .handle-stack { align-items: flex-start; }\n.shell[data-bridge="on"] .handle { height: 52px; border-radius: 13px 0 0 6px; }\n.shell[data-bridge="on"][data-side="left"] .handle { border-radius: 0 13px 6px 0; }\n.handle-quick {\n  position: relative; appearance: none; border: 0; pointer-events: auto;\n  width: 24px; height: 42px; padding: 0; border-radius: 6px 0 0 13px;\n  background: var(--bg); color: var(--text); backdrop-filter: blur(18px) saturate(160%);\n  box-shadow: var(--shadow-sm); opacity: 0.92; cursor: pointer;\n  display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;\n  transition: width .22s var(--ease), opacity .18s, box-shadow .2s, background .2s;\n}\n.shell[data-side="left"] .handle-quick { border-radius: 0 6px 13px 0; }\n.handle-quick:hover, .handle-quick[data-open="true"] {\n  width: 34px; opacity: 1; box-shadow: var(--shadow-sm), 0 0 14px var(--active-bg);\n}\n.bc-fab-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--muted); transition: background .2s, box-shadow .2s; }\n.bc-fab-dot[data-state="online"] { background: var(--on); box-shadow: 0 0 0 2.5px var(--on-soft); animation: bcFabPulse 2.2s ease-in-out infinite; }\n.bc-fab-dot[data-state="expiring"] { background: #f59e0b; box-shadow: 0 0 0 2.5px rgba(245,158,11,0.24); }\n.bc-fab-dot[data-state="offline"] { background: var(--danger); }\n.bc-fab-dot[data-state="idle"] { background: var(--primary); }\n.bc-fab-pill-bar { width: 3px; height: 14px; border-radius: 999px; background: var(--primary); opacity: 0.75; transition: height .2s, background .2s; }\n.handle-quick:hover .bc-fab-pill-bar { height: 18px; opacity: 1; }\n.bc-fab-pill-bar[data-state="online"] { background: var(--on); }\n.bc-fab-pill-bar[data-state="expiring"] { background: #f59e0b; }\n.bc-fab-pill-bar[data-state="offline"] { background: var(--danger); }\n@keyframes bcFabPulse { 0%,100% { box-shadow: 0 0 0 2px var(--on-soft); } 50% { box-shadow: 0 0 0 4px rgba(52,211,153,0.08); } }\n.bc-fab-pop {\n  position: fixed; z-index: 2147483645; width: min(340px, 86vw); max-height: 460px;\n  padding: 10px; border-radius: 14px; box-sizing: border-box;\n  border: 1px solid var(--border-strong); background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n  display: flex; flex-direction: column; gap: 8px;\n  opacity: 0; transform: translateX(10px) scale(0.96); transform-origin: right center;\n  pointer-events: none; visibility: hidden;\n  transition: opacity .2s var(--ease), transform .22s var(--ease), visibility .2s;\n}\n.shell[data-side="left"] .bc-fab-pop { transform: translateX(-10px) scale(0.96); transform-origin: left center; }\n.bc-fab-pop[data-open="true"] {\n  opacity: 1; transform: translateX(0) scale(1); pointer-events: auto; visibility: visible;\n}\n.host-bar { display: flex; align-items: center; gap: 4px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }\n.host-bar::-webkit-scrollbar { display: none; }\n.host-pill {\n  flex: none; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n  padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border);\n  background: var(--card); color: var(--muted); font-size: 10.5px; cursor: pointer;\n  transition: background .15s, color .15s, border-color .15s;\n}\n.host-pill:hover { color: var(--text); border-color: var(--border-strong); }\n.host-pill[data-active="true"] { background: var(--active-bg); color: var(--primary); border-color: var(--primary); font-weight: 600; }\n.bc-fab-tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 3px; padding: 2px; border-radius: 9px; background: var(--card); border: 1px solid var(--border); }\n.bc-fab-tab { border: none; background: transparent; color: var(--muted); font-size: 11px; padding: 4px 4px; border-radius: 7px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background .15s, color .15s; }\n.bc-fab-tab[data-active="true"] { background: var(--active-bg); color: var(--primary); font-weight: 600; }\n.bc-fab-search {\n  width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 8px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: 11.5px; outline: none;\n}\n.bc-fab-search:focus { border-color: var(--primary); }\n.bc-fab-sec { font-size: 10px; font-weight: 600; color: var(--muted); padding: 2px 2px 0; display: flex; justify-content: space-between; }\n.bc-fab-list { display: flex; flex-direction: column; gap: 5px; max-height: 290px; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }\n.bc-fab-row {\n  width: 100%; box-sizing: border-box; overflow: hidden;\n  display: flex; align-items: center; justify-content: space-between; gap: 8px;\n  padding: 6px 8px; border-radius: 9px; background: var(--card); border: 1px solid var(--border);\n  font-size: 11.5px; cursor: pointer; transition: background .15s, border-color .15s;\n}\n.bc-fab-row:hover { background: var(--card-hover); border-color: var(--primary); }\n.bc-fab-row-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; overflow: hidden; }\n.bc-fab-row-top { display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; overflow: hidden; }\n.bc-fab-name { display: block; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; }\n.bc-fab-sub { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }\n.bc-fab-star { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 3px; line-height: 1; flex-shrink: 0; }\n.bc-fab-star[data-fav="true"] { color: #f59e0b; }\n.bc-fab-star:hover { transform: scale(1.15); }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; font-weight: 600; white-space: nowrap; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-warn { background: rgba(245,158,11,0.16); color: #f59e0b; }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n.bc-fab-tag.is-muted { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }\n.tunnels-summary { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border-radius: 11px; background: var(--card); border: 1px solid var(--border); }\n.tunnels-stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }\n.tunnels-stat-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 4px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); }\n.tunnels-stat-val { font-size: calc(14px * var(--fs, 1)); font-weight: 700; font-variant-numeric: tabular-nums; }\n.tunnels-stat-lbl { font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-card { display: flex; flex-direction: column; gap: 5px; padding: 8px 9px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); font-size: calc(11px * var(--fs, 1)); overflow: hidden; }\n.bridge-tunnel-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }\n.bridge-tunnel-sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-conv { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; max-width: 100%; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--primary); font-size: calc(10.5px * var(--fs, 1)); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-tunnel-conv:hover { border-color: var(--primary); background: var(--active-bg); }\n.conv-tag.tunnel-on { background: var(--on-soft); color: var(--on); border-color: rgba(52,211,153,0.35); }\n.conv-tag.tunnel-off { background: var(--card); color: var(--muted); border-color: var(--border); }\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
     shadow.appendChild(styleEl);
 
     const shell = el('div', 'shell');
@@ -4803,7 +4804,18 @@
     });
     edgeFlash.appendChild(edgeFlashText);
     edgeFlash.appendChild(edgeFlashCancel);
-    handleAnchor.appendChild(handle);
+    const handleStack = el('div', 'handle-stack');
+    const handleQuick = el('button', 'handle-quick');
+    handleQuick.type = 'button';
+    handleQuick.hidden = !bridgeState.enabled;
+    handleQuick.setAttribute('aria-label', '打开快捷操作悬浮箱（项目目录、常用收藏、反重力 Skills 与隧道）');
+    const bcFabDot = el('span', 'bc-fab-dot');
+    const bcFabBar = el('span', 'bc-fab-pill-bar');
+    handleQuick.appendChild(bcFabDot);
+    handleQuick.appendChild(bcFabBar);
+    handleStack.appendChild(handle);
+    handleStack.appendChild(handleQuick);
+    handleAnchor.appendChild(handleStack);
     handleAnchor.appendChild(edgeFlash);
 
     // 侧边抽屉骨架
@@ -5293,36 +5305,36 @@
     shell.appendChild(handleAnchor);
     shell.appendChild(drawer);
 
-    const bcFabWrap = el('div', 'bc-fab-wrap');
-    bcFabWrap.hidden = true;
+    const bcFabPop = el('div', 'bc-fab-pop');
+    bcFabPop.setAttribute('data-open', 'false');
+    bcFabPop.addEventListener('click', (ev) => ev.stopPropagation());
+
     let bcFabLeaveTimer = null;
-    bcFabWrap.addEventListener('mouseenter', () => {
+    const openQuickBox = () => {
       if (bcFabLeaveTimer) { window.clearTimeout(bcFabLeaveTimer); bcFabLeaveTimer = null; }
       bridgeState.bcFabHover = true;
       syncFloatingComposerFab();
-    });
-    bcFabWrap.addEventListener('mouseleave', () => {
+    };
+    const scheduleCloseQuickBox = () => {
+      if (bcFabLeaveTimer) window.clearTimeout(bcFabLeaveTimer);
       bcFabLeaveTimer = window.setTimeout(() => {
         if (ui && ui.bcFabSearch && shadow.activeElement === ui.bcFabSearch) return;
+        if (handleQuick.matches(':hover') || bcFabPop.matches(':hover')) return;
         bridgeState.bcFabHover = false;
         syncFloatingComposerFab();
-      }, 260);
-    });
-
-    const bcFab = el('button', 'bc-fab');
-    bcFab.type = 'button';
-    const bcFabDot = el('span', 'bc-fab-dot');
-    const bcFabBar = el('span', 'bc-fab-pill-bar');
-    bcFab.appendChild(bcFabDot);
-    bcFab.appendChild(bcFabBar);
-    bcFab.addEventListener('click', (ev) => {
+      }, 240);
+    };
+    handleQuick.addEventListener('mouseenter', openQuickBox);
+    handleQuick.addEventListener('mouseleave', scheduleCloseQuickBox);
+    handleQuick.addEventListener('click', (ev) => {
       ev.stopPropagation();
       bridgeState.bcFabHover = !bridgeState.bcFabHover;
       syncFloatingComposerFab();
     });
+    bcFabPop.addEventListener('mouseenter', openQuickBox);
+    bcFabPop.addEventListener('mouseleave', scheduleCloseQuickBox);
 
-    const bcFabPop = el('div', 'bc-fab-pop');
-    bcFabPop.setAttribute('data-open', 'false');
+    const bcFabHostBar = el('div', 'host-bar');
     const bcFabTabs = el('div', 'bc-fab-tabs');
     const bcFabTabProjects = el('button', 'bc-fab-tab', '项目 & 常用');
     bcFabTabProjects.type = 'button';
@@ -5364,24 +5376,15 @@
         syncFloatingComposerFab();
       }
     });
-    bcFabSearch.addEventListener('blur', () => {
-      window.setTimeout(() => {
-        if (!bcFabWrap.matches(':hover')) {
-          bridgeState.bcFabHover = false;
-          syncFloatingComposerFab();
-        }
-      }, 220);
-    });
+    bcFabSearch.addEventListener('blur', scheduleCloseQuickBox);
 
     const bcFabList = el('div', 'bc-fab-list');
+    bcFabPop.appendChild(bcFabHostBar);
     bcFabPop.appendChild(bcFabTabs);
     bcFabPop.appendChild(bcFabSearch);
     bcFabPop.appendChild(bcFabList);
 
-    bcFabWrap.appendChild(bcFab);
-    bcFabWrap.appendChild(bcFabPop);
-
-    shell.appendChild(bcFabWrap);
+    shell.appendChild(bcFabPop);
     shell.appendChild(slashPopup);
     shadow.appendChild(shell);
     document.body.appendChild(host);
@@ -5442,14 +5445,14 @@
       bridgeDot,
       bridgeStatusText,
       bridgeConvSlot,
-      bcFabWrap,
+      handleQuick,
       bcFabPop,
+      bcFabHostBar,
       bcFabTabProjects,
       bcFabTabSkills,
       bcFabTabTunnels,
       bcFabSearch,
       bcFabList,
-      bcFab,
       bcFabDot,
       bcFabBar,
       bridgePortInput,
@@ -6525,9 +6528,16 @@
     tunnelHistory: [],
     tunnelStats: { running: 0, expiring: 0, expired: 0, stopped: 0, active: 0, total: 0 },
     tunnelCacheUpdatedAt: 0,
-    favFolders: Array.isArray(loadRaw(STORAGE_KEYS.bridgeFavFolders, []))
-      ? loadRaw(STORAGE_KEYS.bridgeFavFolders, []).filter((p) => typeof p === 'string' && p.trim())
-      : [],
+    hosts: [{ id: 'local', label: '本机', type: 'local', online: true }],
+    selectedHost: String(loadRaw(STORAGE_KEYS.bridgeSelectedHost, 'local') || 'local'),
+    favFoldersByHost: (() => {
+      const raw = loadRaw(STORAGE_KEYS.bridgeFavFolders, null);
+      if (Array.isArray(raw)) {
+        return { local: raw.filter((p) => typeof p === 'string' && p.trim()) };
+      }
+      if (raw && typeof raw === 'object') return raw;
+      return { local: [] };
+    })(),
     projects: [],
     sshHosts: [],
     skills: [],
@@ -6553,16 +6563,88 @@
     if (cached.updatedAt) bridgeState.tunnelCacheUpdatedAt = Number(cached.updatedAt) || 0;
   })();
 
-  function toggleFavoriteFolder(dirPath) {
+  function getHostFavFolders(hostId = bridgeState.selectedHost || 'local') {
+    const list = bridgeState.favFoldersByHost && bridgeState.favFoldersByHost[hostId];
+    return Array.isArray(list) ? list : [];
+  }
+
+  function toggleFavoriteFolder(dirPath, hostId = bridgeState.selectedHost || 'local') {
     const clean = String(dirPath || '').trim();
     if (!clean) return;
-    const exists = bridgeState.favFolders.includes(clean);
-    bridgeState.favFolders = exists
-      ? bridgeState.favFolders.filter((p) => p !== clean)
-      : [clean, ...bridgeState.favFolders].slice(0, 30);
-    saveRaw(STORAGE_KEYS.bridgeFavFolders, bridgeState.favFolders, false);
-    showToast(exists ? '已取消收藏文件夹' : '已收藏到常用文件夹（浏览器缓存）');
+    const cur = getHostFavFolders(hostId);
+    const exists = cur.includes(clean);
+    bridgeState.favFoldersByHost[hostId] = exists
+      ? cur.filter((p) => p !== clean)
+      : [clean, ...cur].slice(0, 30);
+    saveRaw(STORAGE_KEYS.bridgeFavFolders, bridgeState.favFoldersByHost, false);
+    showToast(exists ? '已取消收藏文件夹' : '已收藏到当前主机常用目录');
     renderFloatingFabList();
+  }
+
+  function selectBridgeHost(hostId) {
+    const next = String(hostId || 'local').trim() || 'local';
+    if (bridgeState.selectedHost === next) return;
+    bridgeState.selectedHost = next;
+    saveRaw(STORAGE_KEYS.bridgeSelectedHost, next, false);
+    renderHostBar(ui && ui.bcFabHostBar);
+    if (state.activeTab === 'tunnels') renderTunnelsTab();
+    refreshBridgeData({ silent: true });
+  }
+
+  function renderHostBar(container) {
+    if (!container) return;
+    container.textContent = '';
+    const hosts = Array.isArray(bridgeState.hosts) && bridgeState.hosts.length > 0
+      ? bridgeState.hosts
+      : [{ id: 'local', label: '本机', type: 'local', online: true }];
+    for (const h of hosts) {
+      const lbl = h.id === 'local' ? '本机' : h.alias || h.label || h.id;
+      const btn = el('button', 'host-pill', h.id === 'local' ? `💻 ${lbl}` : `🖥 ${lbl}`);
+      btn.type = 'button';
+      btn.title = h.id === 'local' ? `本机 (${bridgeState.hostname || 'local'})` : `SSH 主机 (含 chat-agent)：${h.alias || h.id}`;
+      btn.setAttribute('data-active', String(bridgeState.selectedHost === h.id));
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        selectBridgeHost(h.id);
+      });
+      container.appendChild(btn);
+    }
+    const rescan = el('button', 'host-pill', '↻');
+    rescan.type = 'button';
+    rescan.title = '重新探测安装了 chat-agent 的 SSH 主机';
+    rescan.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      refreshBridgeData({ silent: false, refreshHosts: true });
+    });
+    container.appendChild(rescan);
+  }
+
+  async function reviveOrReconnectTunnel(t) {
+    if (!t || !t.tunnelId) {
+      if (t && t.cwd) {
+        return connectFolderAndInsert({ cwd: t.cwd, hostId: t.host || bridgeState.selectedHost || 'local' }, { preferReuse: true });
+      }
+      return;
+    }
+    const hostId = t.host || bridgeState.selectedHost || 'local';
+    try {
+      showToast(`正在尝试原凭证复活隧道 ${t.tunnelId}…`);
+      const res = await bridgeRequest('POST', `/tunnels/${encodeURIComponent(t.tunnelId)}/revive`, {
+        host: hostId,
+        cwd: t.cwd || '',
+        ttl: bridgeState.ttl || '2h',
+      });
+      if (res && res.revived) {
+        showToast(`隧道 ${res.tunnel.tunnelId} 已原凭证复活（原对话可直接继续使用）`);
+      } else if (res && res.tunnel && res.tunnel.prompt) {
+        copyBridgeTextToClipboard(res.tunnel.prompt);
+        insertTextIntoComposer(res.tunnel.prompt, { replaceTrigger: '', targetOfficial: true });
+        showToast(`远端中继未启用原凭证复活，已新建隧道 ${res.tunnel.tunnelId} 并复制提示词`);
+      }
+      refreshBridgeData({ silent: true });
+    } catch (err) {
+      showToast(err && err.message ? err.message : '复活隧道失败');
+    }
   }
 
   function formatTunnelRemaining(t, { isCachedOffline = false } = {}) {
@@ -6690,7 +6772,9 @@
       btnStop.addEventListener('click', async (ev) => {
         ev.stopPropagation();
         try {
-          await bridgeRequest('POST', `/tunnels/${encodeURIComponent(t.tunnelId)}/stop`);
+          await bridgeRequest('POST', `/tunnels/${encodeURIComponent(t.tunnelId)}/stop`, {
+            host: t.host || bridgeState.selectedHost || 'local',
+          });
           showToast(`已停止隧道 ${t.tunnelId}`);
           refreshBridgeData({ silent: true });
         } catch (err) {
@@ -6698,12 +6782,12 @@
         }
       });
       top.appendChild(btnStop);
-    } else if (t.cwd) {
-      const btnRe = el('button', 'bridge-btn', '重连');
+    } else if (t.tunnelId || t.cwd) {
+      const btnRe = el('button', 'bridge-btn', t.hasResumeToken ? '原凭证复活' : '重连');
       btnRe.type = 'button';
       btnRe.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        connectFolderAndInsert({ cwd: t.cwd, hostName: bridgeState.hostname || '本机' }, { preferReuse: true });
+        reviveOrReconnectTunnel(t);
       });
       top.appendChild(btnRe);
     }
@@ -6740,6 +6824,10 @@
       expired: bridgeState.tunnelHistory.filter((t) => t.status === 'expired').length,
       stopped: bridgeState.tunnelHistory.filter((t) => t.status !== 'expired').length,
     };
+
+    const hostBar = el('div', 'host-bar');
+    renderHostBar(hostBar);
+    wrap.appendChild(hostBar);
 
     const summary = el('div', 'tunnels-summary');
     const headRow = el('div', 'bridge-status-row');
@@ -7284,7 +7372,7 @@
     return true;
   }
 
-  async function refreshBridgeData({ silent = false } = {}) {
+  async function refreshBridgeData({ silent = false, refreshHosts = false } = {}) {
     if (!bridgeState.enabled) return;
     try {
       const found = await discoverBridgePort(
@@ -7295,13 +7383,23 @@
       bridgeState.activePort = found.port;
       saveRaw(STORAGE_KEYS.bridgeActivePort, found.port, false);
       bridgeState.hostname = (found.health && found.health.hostname) || '';
-      const cwdQ = bridgeState.cwd ? `?cwd=${encodeURIComponent(bridgeState.cwd)}` : '';
-      const [tunnelsRes, skillsRes, projRes, sshRes] = await Promise.all([
-        rawLoopbackRequest(found.port, 'GET', '/tunnels'),
-        rawLoopbackRequest(found.port, 'GET', `/skills${cwdQ}`),
-        rawLoopbackRequest(found.port, 'GET', '/projects').catch(() => ({ projects: [] })),
-        rawLoopbackRequest(found.port, 'GET', '/ssh-hosts').catch(() => ({ hosts: [] })),
+      const hostId = bridgeState.selectedHost || 'local';
+      const hostQ = `host=${encodeURIComponent(hostId)}`;
+      const cwdQ = hostId === 'local' && bridgeState.cwd ? `&cwd=${encodeURIComponent(bridgeState.cwd)}` : '';
+      const [hostsRes, tunnelsRes, skillsRes, projRes] = await Promise.all([
+        rawLoopbackRequest(found.port, 'GET', refreshHosts ? '/hosts?refresh=1' : '/hosts').catch(() => null),
+        rawLoopbackRequest(found.port, 'GET', `/tunnels?${hostQ}`),
+        rawLoopbackRequest(found.port, 'GET', `/skills?${hostQ}${cwdQ}`),
+        rawLoopbackRequest(found.port, 'GET', `/projects?${hostQ}`).catch(() => ({ projects: [] })),
       ]);
+      if (hostsRes && Array.isArray(hostsRes.hosts) && hostsRes.hosts.length > 0) {
+        bridgeState.hosts = hostsRes.hosts;
+        if (!bridgeState.hosts.some((h) => h.id === bridgeState.selectedHost)) {
+          bridgeState.selectedHost = 'local';
+          saveRaw(STORAGE_KEYS.bridgeSelectedHost, 'local', false);
+        }
+      }
+      const sshRes = { hosts: bridgeState.hosts.filter((h) => h.type === 'ssh') };
       bridgeState.tunnels = Array.isArray(tunnelsRes.tunnels) ? tunnelsRes.tunnels : [];
       bridgeState.tunnelHistory = Array.isArray(tunnelsRes.history) ? tunnelsRes.history : [];
       bridgeState.tunnelStats = (tunnelsRes.stats && typeof tunnelsRes.stats === 'object')
@@ -7374,7 +7472,8 @@
       portSpan: (target && target.portSpan) || bridgeState.portSpan,
       port: (target && target.port) || 0,
     };
-    const hostName = (target && target.hostName) || bridgeState.hostname || '本机';
+    const hostId = (target && target.hostId) || bridgeState.selectedHost || 'local';
+    const hostName = hostId === 'local' ? ((target && target.hostName) || bridgeState.hostname || '本机') : hostId;
     const ttl = (target && target.ttl) || bridgeState.ttl || '2h';
 
     try {
@@ -7383,7 +7482,7 @@
       let tunnelId = '';
       if (preferReuse) {
         try {
-          const listRes = await rawLoopbackRequest(found.port, 'GET', '/tunnels');
+          const listRes = await rawLoopbackRequest(found.port, 'GET', `/tunnels?host=${encodeURIComponent(hostId)}`);
           const match = (listRes.tunnels || []).find((t) => t.cwd === cwd && t.prompt);
           if (match) {
             promptToInsert = match.prompt;
@@ -7392,8 +7491,8 @@
         } catch {}
       }
       if (!promptToInsert) {
-        showToast(`正在连接 ${hostName}:${found.port} → ${cwd.split('/').filter(Boolean).pop() || cwd}…`);
-        const res = await rawLoopbackRequest(found.port, 'POST', '/tunnels/start', { cwd, ttl }, 20000);
+        showToast(`正在连接 ${hostName} → ${cwd.split('/').filter(Boolean).pop() || cwd}…`);
+        const res = await rawLoopbackRequest(found.port, 'POST', '/tunnels/start', { host: hostId, cwd, ttl }, 22000);
         if (res && res.tunnel && res.tunnel.prompt) {
           promptToInsert = res.tunnel.prompt;
           tunnelId = res.tunnel.tunnelId;
@@ -7985,10 +8084,11 @@
 
   async function copySkillPrompt(skillName, { inline = false } = {}) {
     if (!skillName) return;
+    const hostId = bridgeState.selectedHost || 'local';
     let promptText = `请使用主机反重力技能 \`${skillName}\`（先调用 read_skill({name: "${skillName}"}) 读取完整指令并按流程执行）`;
     if (inline) {
       try {
-        const res = await bridgeRequest('GET', `/skills/${encodeURIComponent(skillName)}`);
+        const res = await bridgeRequest('GET', `/skills/${encodeURIComponent(skillName)}?host=${encodeURIComponent(hostId)}`);
         if (res && res.skill && res.skill.content) {
           promptText = `# Antigravity Skill: ${res.skill.name}
 
@@ -8005,6 +8105,9 @@ ${res.skill.content}`;
 
   function renderFloatingFabList() {
     if (!ui || !ui.bcFabList) return;
+    renderHostBar(ui.bcFabHostBar);
+
+    const hostId = bridgeState.selectedHost || 'local';
     const tab = bridgeState.fabTab || 'projects';
     const q = String(bridgeState.fabQuery || '').trim().toLowerCase();
 
@@ -8018,27 +8121,27 @@ ${res.skill.content}`;
 
     if (tab === 'projects') {
       const activeCwds = new Set(bridgeState.tunnels.map((t) => t && t.cwd).filter(Boolean));
-      const favSet = new Set(bridgeState.favFolders);
+      const hostFavs = getHostFavFolders(hostId);
+      const favSet = new Set(hostFavs);
 
-      // Quick custom path add when user types /path or ~/path
       const rawQ = String(bridgeState.fabQuery || '').trim();
       if (rawQ.startsWith('/') || rawQ.startsWith('~/')) {
         const addRow = el('div', 'bc-fab-row');
         const left = el('div', 'bc-fab-row-left');
-        left.appendChild(el('span', 'bc-fab-name', `+ 连接并复制 ${rawQ}`));
+        left.appendChild(el('span', 'bc-fab-name', `+ 连接 ${rawQ}`));
         left.appendChild(el('span', 'bc-fab-sub', '点击建立隧道并复制提示词，点 ★ 收藏'));
         const star = el('button', 'bc-fab-star', favSet.has(rawQ) ? '★' : '☆');
         star.type = 'button';
         star.setAttribute('data-fav', String(favSet.has(rawQ)));
         star.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          toggleFavoriteFolder(rawQ);
+          toggleFavoriteFolder(rawQ, hostId);
         });
         addRow.appendChild(left);
         addRow.appendChild(star);
         addRow.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          connectFolderAndInsert({ cwd: rawQ, hostName: bridgeState.hostname || '本机' }, { preferReuse: true });
+          connectFolderAndInsert({ cwd: rawQ, hostId }, { preferReuse: true });
         });
         ui.bcFabList.appendChild(addRow);
       }
@@ -8047,13 +8150,18 @@ ${res.skill.content}`;
         const row = el('div', 'bc-fab-row');
         const name = dir.split('/').filter(Boolean).pop() || dir;
         const isOnline = activeCwds.has(dir);
-        row.title = `点击连接 #${name} 并复制提示词：${dir}`;
+        row.title = `${dir}
+点击连接并复制提示词`;
         const left = el('div', 'bc-fab-row-left');
         const topLine = el('div', 'bc-fab-row-top');
         if (isOnline) topLine.appendChild(el('span', 'bc-fab-tag is-on', '在线'));
-        topLine.appendChild(el('span', 'bc-fab-name', `#${name}`));
+        const nameEl = el('span', 'bc-fab-name', `#${name}`);
+        nameEl.title = name;
+        topLine.appendChild(nameEl);
         left.appendChild(topLine);
-        left.appendChild(el('span', 'bc-fab-sub', dir));
+        const subEl = el('span', 'bc-fab-sub', dir);
+        subEl.title = dir;
+        left.appendChild(subEl);
 
         const star = el('button', 'bc-fab-star', isFav ? '★' : '☆');
         star.type = 'button';
@@ -8061,56 +8169,33 @@ ${res.skill.content}`;
         star.setAttribute('data-fav', String(isFav));
         star.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          toggleFavoriteFolder(dir);
+          toggleFavoriteFolder(dir, hostId);
         });
 
         row.appendChild(left);
         row.appendChild(star);
         row.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          connectFolderAndInsert({ cwd: dir, hostName: bridgeState.hostname || '本机' }, { preferReuse: true });
+          connectFolderAndInsert({ cwd: dir, hostId }, { preferReuse: true });
         });
         return row;
       };
 
-      const favFiltered = bridgeState.favFolders.filter((d) => !q || d.toLowerCase().includes(q));
+      const favFiltered = hostFavs.filter((d) => !q || d.toLowerCase().includes(q));
       if (favFiltered.length > 0) {
-        ui.bcFabList.appendChild(el('div', 'bc-fab-sec', `★ 常用文件夹 (${favFiltered.length})`));
+        ui.bcFabList.appendChild(el('div', 'bc-fab-sec', `★ 常用收藏 (${favFiltered.length})`));
         for (const d of favFiltered) ui.bcFabList.appendChild(mkFolderRow(d, true));
       }
 
       const projFiltered = bridgeState.projects.filter((d) => !favSet.has(d) && (!q || d.toLowerCase().includes(q)));
       if (projFiltered.length > 0) {
-        ui.bcFabList.appendChild(el('div', 'bc-fab-sec', `本机项目目录 (${projFiltered.length})`));
+        ui.bcFabList.appendChild(el('div', 'bc-fab-sec', `项目目录 (${projFiltered.length})`));
         for (const d of projFiltered.slice(0, 20)) ui.bcFabList.appendChild(mkFolderRow(d, false));
-      }
-
-      const sshFiltered = bridgeState.sshHosts.filter(
-        (h) => !q || String(h.alias || '').toLowerCase().includes(q) || String(h.hostName || '').toLowerCase().includes(q)
-      );
-      if (sshFiltered.length > 0) {
-        ui.bcFabList.appendChild(el('div', 'bc-fab-sec', `SSH 主机 (${sshFiltered.length})`));
-        for (const h of sshFiltered.slice(0, 10)) {
-          const row = el('div', 'bc-fab-row');
-          const left = el('div', 'bc-fab-row-left');
-          left.appendChild(el('span', 'bc-fab-name', `SSH: ${h.alias}`));
-          left.appendChild(el('span', 'bc-fab-sub', h.hostName || h.alias));
-          row.appendChild(left);
-          row.appendChild(el('span', 'bridge-hint', '复制'));
-          row.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            const txt = `请在 SSH 主机 ${h.alias}${h.hostName ? ` (${h.hostName})` : ''} 上协助处理任务。`;
-            copyBridgeTextToClipboard(txt);
-            insertTextIntoComposer(txt, { replaceTrigger: '', targetOfficial: true });
-            showToast(`已复制 SSH:${h.alias} 提示词到剪贴板`);
-          });
-          ui.bcFabList.appendChild(row);
-        }
       }
 
       if (!ui.bcFabList.firstChild) {
         ui.bcFabList.appendChild(
-          el('div', 'bridge-hint', bridgeState.status === 'ok' ? '无匹配目录，可输入 /路径 或 ~/路径 直接连接并收藏。' : '本机 Bridge 未连接，可输入 /路径 收藏或前往设置刷新。')
+          el('div', 'bridge-hint', bridgeState.status === 'ok' ? '无匹配目录，可输入 /路径 或 ~/路径 直接连接并收藏。' : '本机 Bridge 未连接，可先前往增强页刷新。')
         );
       }
       return;
@@ -8122,16 +8207,19 @@ ${res.skill.content}`;
       );
       if (matched.length === 0) {
         ui.bcFabList.appendChild(
-          el('div', 'bridge-hint', bridgeState.status === 'ok' ? '未找到匹配的 Antigravity Skill' : '本机 Bridge 未连接，无法获取反重力 Skills')
+          el('div', 'bridge-hint', bridgeState.status === 'ok' ? '该主机未发现匹配的 Antigravity Skill' : '本机 Bridge 未连接，无法获取反重力 Skills')
         );
         return;
       }
       for (const s of matched) {
         const row = el('div', 'bc-fab-row');
-        row.title = '点击复制引用提示词 · Shift+点击复制完整 SKILL.md';
+        row.title = `/${s.name}
+${s.description || ''}
+点击复制引用提示词 · Shift+点击复制完整 SKILL.md`;
         const left = el('div', 'bc-fab-row-left');
         const topLine = el('div', 'bc-fab-row-top');
-        topLine.appendChild(el('span', 'bc-fab-name', `/${s.name}`));
+        const nameEl = el('span', 'bc-fab-name', `/${s.name}`);
+        topLine.appendChild(nameEl);
         if (s.scope) topLine.appendChild(el('span', 'bc-fab-tag is-muted', s.scope));
         left.appendChild(topLine);
         if (s.description) left.appendChild(el('span', 'bc-fab-sub', s.description));
@@ -8154,7 +8242,7 @@ ${res.skill.content}`;
     ].filter(({ item }) => !q || String(item.cwd || '').toLowerCase().includes(q) || String(item.tunnelId || '').toLowerCase().includes(q));
 
     if (allItems.length === 0) {
-      ui.bcFabList.appendChild(el('div', 'bridge-hint', '暂无隧道记录，可在「项目 & 常用」点击目录一键拉起。'));
+      ui.bcFabList.appendChild(el('div', 'bridge-hint', '该主机暂无隧道记录，可在「项目 & 常用」点击目录一键拉起。'));
       return;
     }
     for (const { item, isHistory } of allItems) {
@@ -8168,15 +8256,15 @@ ${res.skill.content}`;
       left.appendChild(topLine);
       left.appendChild(el('span', 'bc-fab-sub', `${item.tunnelId || '-'} · ${formatTunnelRemaining(item, { isCachedOffline: isOffline })}`));
       row.appendChild(left);
-      row.appendChild(el('span', 'bridge-hint', !isHistory && item.prompt && !isOffline ? '复制' : '重连'));
+      row.appendChild(el('span', 'bridge-hint', !isHistory && item.prompt && !isOffline ? '复制' : (item.hasResumeToken ? '复活' : '重连')));
       row.addEventListener('click', (ev) => {
         ev.stopPropagation();
         if (!isHistory && item.prompt && !isOffline) {
           copyBridgeTextToClipboard(item.prompt);
           insertTextIntoComposer(item.prompt, { replaceTrigger: '', targetOfficial: true });
           showToast(`已复制隧道 ${item.tunnelId} 提示词到剪贴板`);
-        } else if (item.cwd) {
-          connectFolderAndInsert({ cwd: item.cwd, hostName: bridgeState.hostname || '本机' }, { preferReuse: true });
+        } else {
+          reviveOrReconnectTunnel(item);
         }
       });
       ui.bcFabList.appendChild(row);
@@ -8184,33 +8272,13 @@ ${res.skill.content}`;
   }
 
   function syncFloatingComposerFab() {
-    if (!ui || !ui.bcFabWrap) return;
+    if (!ui || !ui.handleQuick || !ui.bcFabPop) return;
     const show = bridgeState.enabled;
-    ui.bcFabWrap.hidden = !show;
-    if (!show) return;
-
-    const composer = findOfficialComposerBox();
-    const rect = composer ? composer.getBoundingClientRect() : null;
-    const popWidth = 340;
-    if (rect && rect.width > 0 && rect.height > 0) {
-      const leftAnchor = Math.round(rect.right + 10);
-      const canOpenRight = leftAnchor + 24 + popWidth <= window.innerWidth - 8;
-      const bottomPx = Math.max(20, Math.round(window.innerHeight - rect.bottom + Math.max(4, (rect.height - 58) / 2)));
-      if (canOpenRight) {
-        ui.bcFabWrap.setAttribute('data-dir', 'right');
-        ui.bcFabWrap.style.left = `${Math.min(leftAnchor, window.innerWidth - 36)}px`;
-        ui.bcFabWrap.style.right = 'auto';
-      } else {
-        ui.bcFabWrap.setAttribute('data-dir', 'left');
-        ui.bcFabWrap.style.left = 'auto';
-        ui.bcFabWrap.style.right = '14px';
-      }
-      ui.bcFabWrap.style.bottom = `${bottomPx}px`;
-    } else {
-      ui.bcFabWrap.setAttribute('data-dir', 'left');
-      ui.bcFabWrap.style.left = 'auto';
-      ui.bcFabWrap.style.right = '16px';
-      ui.bcFabWrap.style.bottom = '28px';
+    ui.handleQuick.hidden = !show;
+    if (!show) {
+      bridgeState.bcFabHover = false;
+      ui.bcFabPop.setAttribute('data-open', 'false');
+      return;
     }
 
     let fabState = 'idle';
@@ -8224,14 +8292,28 @@ ${res.skill.content}`;
 
     ui.bcFabDot.setAttribute('data-state', fabState);
     if (ui.bcFabBar) ui.bcFabBar.setAttribute('data-state', fabState);
-    ui.bcFab.title = '悬停向右展开：搜索项目目录、常用文件夹、反重力 Skills 与隧道（点击复制提示词）';
+    ui.handleQuick.title = '悬停或点击打开快捷操作箱（项目目录、常用收藏、反重力 Skills 与隧道）';
 
     const isOpen = Boolean(bridgeState.bcFabHover);
-    ui.bcFabWrap.setAttribute('data-open', String(isOpen));
+    ui.handleQuick.setAttribute('data-open', String(isOpen));
     ui.bcFabPop.setAttribute('data-open', String(isOpen));
-    if (isOpen) {
-      renderFloatingFabList();
+    if (!isOpen) return;
+
+    // Position Quick Box cleanly right next to the lower half of the side handle
+    const qRect = ui.handleQuick.getBoundingClientRect();
+    const side = state.handlePos && state.handlePos.side === 'left' ? 'left' : 'right';
+    const boxHeight = Math.min(460, window.innerHeight - 32);
+    const idealTop = qRect.top + qRect.height / 2 - boxHeight / 2;
+    const clampedTop = Math.max(16, Math.min(idealTop, window.innerHeight - boxHeight - 16));
+    ui.bcFabPop.style.top = `${Math.round(clampedTop)}px`;
+    if (side === 'left') {
+      ui.bcFabPop.style.left = `${Math.round(qRect.right + 10)}px`;
+      ui.bcFabPop.style.right = 'auto';
+    } else {
+      ui.bcFabPop.style.right = `${Math.round(window.innerWidth - qRect.left + 10)}px`;
+      ui.bcFabPop.style.left = 'auto';
     }
+    renderFloatingFabList();
   }
 
   function toggleBridgeEnabled() {
@@ -8330,6 +8412,10 @@ ${res.skill.content}`;
 
     document.addEventListener('click', () => {
       if (state.drawerOpen && !state.drawerPinned) setDrawerOpen(false);
+      if (bridgeState.bcFabHover) {
+        bridgeState.bcFabHover = false;
+        syncFloatingComposerFab();
+      }
     });
     document.addEventListener('keydown', (e) => {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyK') {
