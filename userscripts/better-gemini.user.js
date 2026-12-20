@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.5.0
+// @version      2.5.1
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.5.0';
+  const VERSION = '2.5.1';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -135,6 +135,7 @@
     bridgeProfiles: 'gemini_helper_bridge_profiles',
     bridgeConvBindings: 'gemini_helper_bridge_conv_bindings',
     betterComposerEnabled: 'gemini_helper_better_composer_enabled',
+    bcShortcut: 'gemini_helper_bc_shortcut',
     enabled: 'gemini_auto_allow_enabled',
     allowUnsafe: 'gemini_auto_allow_unsafe',
     keepAliveRender: 'gemini_auto_allow_keep_alive_render',
@@ -4765,7 +4766,7 @@
     host.id = ROOT_ID;
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const styleEl = document.createElement('style');
-    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.bc-dock {\n  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);\n  width: min(740px, 92vw); z-index: 2147483645; pointer-events: auto;\n  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;\n  border-radius: 16px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n}\n.bc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 22px; flex: 1; }\n.bc-chip {\n  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;\n  font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  background: var(--card); border: 1px solid var(--border); color: var(--text);\n}\n.bc-chip.kind-folder { background: var(--on-soft); border-color: rgba(52,211,153,0.45); color: var(--on); }\n.bc-chip.kind-skill { background: var(--active-bg); border-color: rgba(138,180,248,0.45); color: var(--primary); }\n.bc-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 12px; padding: 0 2px; opacity: 0.75; }\n.bc-chip-x:hover { opacity: 1; }\n.bc-tabs { display: inline-flex; gap: 3px; background: var(--card); padding: 2px; border-radius: 8px; border: 1px solid var(--border); }\n.bc-tab {\n  border: none; background: transparent; color: var(--muted); font-size: 11px;\n  padding: 3px 8px; border-radius: 6px; cursor: pointer;\n}\n.bc-tab[data-active="true"] { background: var(--active-bg); color: var(--primary); font-weight: 600; }\n.bc-textarea {\n  width: 100%; min-height: 76px; max-height: 240px; resize: vertical; box-sizing: border-box;\n  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.55; outline: none;\n}\n.bc-textarea:focus { border-color: var(--primary); }\n.bc-preview {\n  min-height: 76px; max-height: 240px; overflow-y: auto; padding: 8px 12px;\n  border-radius: 10px; border: 1px solid var(--border); background: var(--card);\n  font-size: 13px; line-height: 1.6;\n}\n.bc-preview h1, .bc-preview h2, .bc-preview h3 { margin: 6px 0 4px; font-size: 14px; }\n.bc-preview p { margin: 4px 0; }\n.bc-preview pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }\n.bc-preview code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 1px 4px; border-radius: 4px; background: var(--bg); }\n.bc-preview blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--primary); color: var(--muted); }\n.bc-preview ul { margin: 4px 0; padding-left: 18px; }\n.bc-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-hint { font-size: 11px; color: var(--muted); }\n.bc-actions { display: flex; align-items: center; gap: 6px; }\n\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
+    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.bc-dock {\n  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);\n  width: min(740px, 92vw); z-index: 2147483645; pointer-events: auto;\n  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;\n  border-radius: 16px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n}\n.bc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 22px; flex: 1; }\n.bc-chip {\n  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;\n  font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  background: var(--card); border: 1px solid var(--border); color: var(--text);\n}\n.bc-chip.kind-folder { background: var(--on-soft); border-color: rgba(52,211,153,0.45); color: var(--on); }\n.bc-chip.kind-skill { background: var(--active-bg); border-color: rgba(138,180,248,0.45); color: var(--primary); }\n.bc-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 12px; padding: 0 2px; opacity: 0.75; }\n.bc-chip-x:hover { opacity: 1; }\n.bc-tabs { display: inline-flex; gap: 3px; background: var(--card); padding: 2px; border-radius: 8px; border: 1px solid var(--border); }\n.bc-tab {\n  border: none; background: transparent; color: var(--muted); font-size: 11px;\n  padding: 3px 8px; border-radius: 6px; cursor: pointer;\n}\n.bc-tab[data-active="true"] { background: var(--active-bg); color: var(--primary); font-weight: 600; }\n.bc-textarea {\n  width: 100%; min-height: 76px; max-height: 240px; resize: vertical; box-sizing: border-box;\n  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.55; outline: none;\n}\n.bc-textarea:focus { border-color: var(--primary); }\n.bc-preview {\n  min-height: 76px; max-height: 240px; overflow-y: auto; padding: 8px 12px;\n  border-radius: 10px; border: 1px solid var(--border); background: var(--card);\n  font-size: 13px; line-height: 1.6;\n}\n.bc-preview h1, .bc-preview h2, .bc-preview h3 { margin: 6px 0 4px; font-size: 14px; }\n.bc-preview p { margin: 4px 0; }\n.bc-preview pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }\n.bc-preview code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 1px 4px; border-radius: 4px; background: var(--bg); }\n.bc-preview blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--primary); color: var(--muted); }\n.bc-preview ul { margin: 4px 0; padding-left: 18px; }\n.bc-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-hint { font-size: 11px; color: var(--muted); }\n.bc-actions { display: flex; align-items: center; gap: 6px; }\n\n\n.bridge-chip-wrap {\n  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;\n}\n.bridge-chip-wrap > * {\n  flex: 0 1 auto !important; max-width: 100%; overflow: hidden;\n  text-overflow: ellipsis; white-space: nowrap;\n}\n.bc-fab-wrap {\n  position: fixed; z-index: 2147483644; pointer-events: auto;\n  display: inline-flex; flex-direction: column; align-items: flex-end; gap: 6px;\n}\n.bc-fab {\n  display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 11px;\n  border-radius: 999px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text); font-size: 12px; font-weight: 500;\n  cursor: pointer; box-shadow: var(--shadow-sm); backdrop-filter: blur(12px);\n  transition: transform .15s, border-color .15s, background .15s;\n}\n.bc-fab:hover { transform: translateY(-1px); border-color: var(--primary); }\n.bc-fab-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }\n.bc-fab-dot[data-state="online"] { background: var(--on); box-shadow: 0 0 0 3px var(--on-soft); }\n.bc-fab-dot[data-state="offline"] { background: var(--danger); }\n.bc-fab-dot[data-state="idle"] { background: var(--primary); }\n.bc-fab-pop {\n  width: min(320px, 86vw); padding: 10px; border-radius: 12px;\n  border: 1px solid var(--border-strong); background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(16px);\n  display: flex; flex-direction: column; gap: 7px;\n}\n.bc-fab-pop-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px;\n  font-size: 11px; color: var(--muted); padding-bottom: 4px; border-bottom: 1px solid var(--border);\n}\n.bc-fab-list { display: flex; flex-direction: column; gap: 5px; max-height: 200px; overflow-y: auto; }\n.bc-fab-row {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 8px; background: var(--card); border: 1px solid var(--border);\n  font-size: 11.5px;\n}\n.bc-fab-row-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }\n.bc-fab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
     shadow.appendChild(styleEl);
 
     const shell = el('div', 'shell');
@@ -5093,10 +5094,34 @@
     const bridgeConvSlot = el('div', '');
 
     const swBetterComposer = createSwitchRow(
-      '强化输入框（实验 · Alt+E）',
-      '独立输入框支持 # 项目/SSH 徽章、/ Skill 徽章与 Markdown 预览，一键同步到官方框',
+      '强化输入框（实验）',
+      '官方框旁悬浮小按钮（悬停看隧道状态，点击打开强化框）',
       toggleBetterComposerEnabled
     );
+    const bcShortcutField = el('div', 'bridge-field');
+    bcShortcutField.appendChild(el('span', 'bridge-label', '强化输入框呼出快捷键（点输入框后直接按组合键）'));
+    const bcShortcutInput = el('input', 'bridge-input');
+    bcShortcutInput.type = 'text';
+    bcShortcutInput.readOnly = true;
+    bcShortcutInput.placeholder = 'Alt+E';
+    bcShortcutInput.addEventListener('keydown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        bridgeState.bcShortcut = 'Alt+E';
+        saveRaw(STORAGE_KEYS.bcShortcut, bridgeState.bcShortcut, false);
+        bcShortcutInput.value = bridgeState.bcShortcut;
+        return;
+      }
+      const combo = formatShortcutFromEvent(e);
+      if (!combo) return;
+      bridgeState.bcShortcut = combo;
+      saveRaw(STORAGE_KEYS.bcShortcut, combo, false);
+      bcShortcutInput.value = combo;
+      syncFloatingComposerFab();
+      showToast(`强化框快捷键已设为 ${combo}`);
+    });
+    bcShortcutField.appendChild(bcShortcutInput);
 
     const portRow = el('div', 'bridge-row');
     const portField = el('div', 'bridge-field');
@@ -5128,12 +5153,10 @@
 
     const cwdField = el('div', 'bridge-field');
     cwdField.appendChild(el('span', 'bridge-label', '最近文件夹（或在输入框敲 # 直接选择 / 输入 #/路径）'));
-    const bridgeProjRow = el('div', 'bridge-row');
-    bridgeProjRow.style.flexWrap = 'wrap';
+    const bridgeProjRow = el('div', 'bridge-chip-wrap');
     cwdField.appendChild(bridgeProjRow);
 
-    const bridgeSshRow = el('div', 'bridge-row');
-    bridgeSshRow.style.flexWrap = 'wrap';
+    const bridgeSshRow = el('div', 'bridge-chip-wrap');
 
     const bridgeTunnelList = el('div', 'bridge-tunnels');
     const bridgeHint = el(
@@ -5145,6 +5168,7 @@
     bridgeBody.appendChild(bridgeStatusRow);
     bridgeBody.appendChild(bridgeConvSlot);
     bridgeBody.appendChild(swBetterComposer.row);
+    bridgeBody.appendChild(bcShortcutField);
     bridgeBody.appendChild(portRow);
     bridgeBody.appendChild(cwdField);
     bridgeBody.appendChild(bridgeSshRow);
@@ -5331,6 +5355,57 @@
     bcDock.appendChild(bcPreview);
     bcDock.appendChild(bcFoot);
 
+    const bcFabWrap = el('div', 'bc-fab-wrap');
+    bcFabWrap.hidden = true;
+    let bcFabLeaveTimer = null;
+    bcFabWrap.addEventListener('mouseenter', () => {
+      if (bcFabLeaveTimer) { window.clearTimeout(bcFabLeaveTimer); bcFabLeaveTimer = null; }
+      bridgeState.bcFabHover = true;
+      syncFloatingComposerFab();
+    });
+    bcFabWrap.addEventListener('mouseleave', () => {
+      bcFabLeaveTimer = window.setTimeout(() => {
+        bridgeState.bcFabHover = false;
+        syncFloatingComposerFab();
+      }, 220);
+    });
+
+    const bcFabPop = el('div', 'bc-fab-pop');
+    bcFabPop.hidden = true;
+    const bcFabPopHead = el('div', 'bc-fab-pop-head');
+    bcFabPopHead.appendChild(el('span', '', '本对话隧道状态'));
+    const bcFabPopShortcut = el('span', '', bridgeState.bcShortcut);
+    bcFabPopHead.appendChild(bcFabPopShortcut);
+    const bcFabList = el('div', 'bc-fab-list');
+    const bcFabOpenBtn = el('button', 'bridge-btn primary', '✦ 打开强化输入框');
+    bcFabOpenBtn.type = 'button';
+    bcFabOpenBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      bridgeState.bcFabHover = false;
+      syncFloatingComposerFab();
+      toggleBetterComposerOpen();
+    });
+    bcFabPop.appendChild(bcFabPopHead);
+    bcFabPop.appendChild(bcFabList);
+    bcFabPop.appendChild(bcFabOpenBtn);
+
+    const bcFab = el('button', 'bc-fab');
+    bcFab.type = 'button';
+    const bcFabDot = el('span', 'bc-fab-dot');
+    const bcFabLabel = el('span', '', '✦');
+    bcFab.appendChild(bcFabDot);
+    bcFab.appendChild(bcFabLabel);
+    bcFab.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      bridgeState.bcFabHover = false;
+      syncFloatingComposerFab();
+      toggleBetterComposerOpen();
+    });
+
+    bcFabWrap.appendChild(bcFabPop);
+    bcFabWrap.appendChild(bcFab);
+
+    shell.appendChild(bcFabWrap);
     shell.appendChild(bcDock);
     shell.appendChild(slashPopup);
     shadow.appendChild(shell);
@@ -5390,6 +5465,15 @@
       bridgeStatusText,
       bridgeConvSlot,
       swBetterComposer,
+      bcShortcutField,
+      bcShortcutInput,
+      bcFabWrap,
+      bcFabPop,
+      bcFabPopShortcut,
+      bcFabList,
+      bcFab,
+      bcFabDot,
+      bcFabLabel,
       bridgeSshRow,
       bcDock,
       bcChips,
@@ -6447,6 +6531,8 @@
     sshHosts: [],
     skills: [],
     betterComposerEnabled: Boolean(loadRaw(STORAGE_KEYS.betterComposerEnabled, false)),
+    bcShortcut: String(loadRaw(STORAGE_KEYS.bcShortcut, 'Alt+E') || 'Alt+E'),
+    bcFabHover: false,
     bcOpen: false,
     bcTab: 'edit',
     bcSelectedFolder: null,
@@ -6469,9 +6555,19 @@
     }
   }
 
+  function getConvBindingsList(convKey) {
+    if (!convKey) return [];
+    const raw = bridgeState.convBindings[convKey];
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw.filter((item) => item && item.cwd);
+    if (typeof raw === 'object' && raw.cwd) return [raw];
+    return [];
+  }
+
   function saveConvBinding(convKey, binding) {
     if (!convKey || !binding || !binding.cwd) return;
-    bridgeState.convBindings[convKey] = {
+    const prev = getConvBindingsList(convKey).filter((item) => item.cwd !== binding.cwd);
+    const nextItem = {
       hostName: binding.hostName || bridgeState.hostname || '本机',
       startPort: Number(binding.startPort || bridgeState.startPort) || 17321,
       portSpan: Number(binding.portSpan || bridgeState.portSpan) || 15,
@@ -6480,21 +6576,65 @@
       ttl: binding.ttl || bridgeState.ttl || '2h',
       lastLinkedAt: Date.now(),
     };
+    bridgeState.convBindings[convKey] = [nextItem, ...prev].slice(0, 8);
     const entries = Object.entries(bridgeState.convBindings);
     if (entries.length > 120) {
-      entries.sort((a, b) => (b[1].lastLinkedAt || 0) - (a[1].lastLinkedAt || 0));
+      entries.sort((a, b) => {
+        const at = Array.isArray(a[1]) ? (a[1][0]?.lastLinkedAt || 0) : (a[1]?.lastLinkedAt || 0);
+        const bt = Array.isArray(b[1]) ? (b[1][0]?.lastLinkedAt || 0) : (b[1]?.lastLinkedAt || 0);
+        return bt - at;
+      });
       bridgeState.convBindings = Object.fromEntries(entries.slice(0, 120));
     }
     saveRaw(STORAGE_KEYS.bridgeConvBindings, bridgeState.convBindings, false);
     renderBridgePanel();
-    syncModelBridgePill();
+    syncFloatingComposerFab();
   }
 
-  function clearConvBinding(convKey) {
+  function clearConvBinding(convKey, cwdToRemove = '') {
     if (!convKey || !bridgeState.convBindings[convKey]) return;
-    delete bridgeState.convBindings[convKey];
+    if (!cwdToRemove) {
+      delete bridgeState.convBindings[convKey];
+    } else {
+      const rest = getConvBindingsList(convKey).filter((item) => item.cwd !== cwdToRemove);
+      if (rest.length === 0) delete bridgeState.convBindings[convKey];
+      else bridgeState.convBindings[convKey] = rest;
+    }
     saveRaw(STORAGE_KEYS.bridgeConvBindings, bridgeState.convBindings, false);
     renderBridgePanel();
+    syncFloatingComposerFab();
+  }
+
+  function formatShortcutFromEvent(e) {
+    const parts = [];
+    if (e.ctrlKey) parts.push('Ctrl');
+    if (e.altKey) parts.push('Alt');
+    if (e.shiftKey) parts.push('Shift');
+    if (e.metaKey) parts.push('Meta');
+    const k = String(e.key || '');
+    if (!k || ['Control', 'Alt', 'Shift', 'Meta'].includes(k)) return '';
+    parts.push(k.length === 1 ? k.toUpperCase() : k);
+    return parts.join('+');
+  }
+
+  function matchesShortcut(e, shortcutStr) {
+    const raw = String(shortcutStr || '').trim();
+    if (!raw) return false;
+    const tokens = raw.split('+').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (tokens.length === 0) return false;
+    const needCtrl = tokens.includes('ctrl') || tokens.includes('control');
+    const needAlt = tokens.includes('alt') || tokens.includes('option');
+    const needShift = tokens.includes('shift');
+    const needMeta = tokens.includes('meta') || tokens.includes('cmd') || tokens.includes('command');
+    const keyTok = tokens.find((t) => !['ctrl', 'control', 'alt', 'option', 'shift', 'meta', 'cmd', 'command'].includes(t));
+    if (!keyTok) return false;
+    return (
+      Boolean(e.ctrlKey) === needCtrl &&
+      Boolean(e.altKey) === needAlt &&
+      Boolean(e.shiftKey) === needShift &&
+      Boolean(e.metaKey) === needMeta &&
+      String(e.key || '').toLowerCase() === keyTok
+    );
   }
 
   function rawLoopbackRequest(port, method, apiPath, bodyObj = null, timeout = 8000) {
@@ -7001,9 +7141,8 @@
     };
 
     const convKey = getCurrentConvKey();
-    const bound = convKey ? bridgeState.convBindings[convKey] : null;
-    if (bound) {
-      pushFolder(bound.cwd, bound.hostName || '上次绑定', bound.startPort, bound.portSpan, bound.port, '本对话上次');
+    for (const bound of getConvBindingsList(convKey)) {
+      pushFolder(bound.cwd, bound.hostName || '上次绑定', bound.startPort, bound.portSpan, bound.port, '本对话历史');
     }
     const curHost = bridgeState.hostname || '本机';
     for (const t of bridgeState.tunnels) {
@@ -7137,11 +7276,10 @@
     window.addEventListener(
       'keydown',
       (e) => {
-        if (e.altKey && (e.key === 'e' || e.key === 'E')) {
-          if (bridgeState.enabled && bridgeState.betterComposerEnabled) {
-            e.preventDefault();
-            toggleBetterComposerOpen();
-          }
+        if (bridgeState.enabled && bridgeState.betterComposerEnabled && matchesShortcut(e, bridgeState.bcShortcut)) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleBetterComposerOpen();
           return;
         }
         if (!bridgeState.enabled) return;
@@ -7269,7 +7407,7 @@
           return;
         }
         const ck = getCurrentConvKey();
-        const bound = ck ? bridgeState.convBindings[ck] : null;
+        const bound = getConvBindingsList(ck)[0] || null;
         if (bound && bound.cwd) {
           connectFolderAndInsert(bound, { preferReuse: true });
         } else if (bridgeState.cwd) {
@@ -7285,23 +7423,7 @@
     if (pill.parentElement !== anchor.parentElement || pill.nextSibling !== anchor) {
       anchor.parentElement.insertBefore(pill, anchor);
     }
-    let bcBtn = document.getElementById('gemini-helper-bc-trigger');
-    if (bridgeState.betterComposerEnabled) {
-      if (!bcBtn) {
-        bcBtn = document.createElement('button');
-        bcBtn.id = 'gemini-helper-bc-trigger';
-        bcBtn.type = 'button';
-        bcBtn.textContent = '✦ 强化框';
-        bcBtn.title = '打开 Better Composer 强化输入框（Alt+E）：支持 # 选项目/SSH、/ 挂 Skill 与 Markdown 预览';
-        bcBtn.style.cssText = 'display:inline-flex;align-items:center;height:32px;padding:0 10px;margin-right:6px;border-radius:999px;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;border:1px solid rgba(138,180,248,0.42);background:rgba(138,180,248,0.12);color:#8ab4f8;';
-        bcBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); toggleBetterComposerOpen(); });
-      }
-      if (bcBtn.parentElement !== anchor.parentElement || bcBtn.nextSibling !== pill) {
-        anchor.parentElement.insertBefore(bcBtn, pill);
-      }
-    } else if (bcBtn) {
-      bcBtn.remove();
-    }
+    syncFloatingComposerFab();
 
     const dot = pill.querySelector('.gh-bp-dot');
     const label = pill.querySelector('.gh-bp-label');
@@ -7436,6 +7558,107 @@
       const pre = document.createElement('pre');
       pre.textContent = codeBuf.join('\n');
       container.appendChild(pre);
+    }
+  }
+
+  function syncFloatingComposerFab() {
+    if (!ui || !ui.bcFabWrap) return;
+    const show = bridgeState.enabled && bridgeState.betterComposerEnabled;
+    ui.bcFabWrap.hidden = !show;
+    if (!show) return;
+
+    const composer = findComposerRoot() || findComposerEditor();
+    const rect = composer ? composer.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.height > 0) {
+      const rightSpace = window.innerWidth - rect.right;
+      const rightPx = rightSpace >= 130 ? Math.max(14, rightSpace - 116) : 18;
+      const bottomPx = Math.max(18, window.innerHeight - rect.bottom + 8);
+      ui.bcFabWrap.style.right = `${rightPx}px`;
+      ui.bcFabWrap.style.bottom = `${bottomPx}px`;
+    } else {
+      ui.bcFabWrap.style.right = '22px';
+      ui.bcFabWrap.style.bottom = '24px';
+    }
+
+    const ck = getCurrentConvKey();
+    const convList = getConvBindingsList(ck);
+    const activeByCwd = new Map();
+    for (const t of bridgeState.tunnels) {
+      if (t && t.cwd) activeByCwd.set(t.cwd, t);
+    }
+
+    let onlineCount = 0;
+    for (const b of convList) {
+      if (activeByCwd.has(b.cwd)) onlineCount += 1;
+    }
+
+    let fabState = 'idle';
+    let fabText = '✦';
+    if (bridgeState.status === 'err') {
+      fabState = 'offline';
+      fabText = '✦ 离线';
+    } else if (convList.length > 0) {
+      fabState = onlineCount > 0 ? 'online' : 'offline';
+      fabText = `✦ ${onlineCount}/${convList.length}`;
+    } else if (bridgeState.tunnels.length > 0) {
+      fabState = 'online';
+      fabText = `✦ ${bridgeState.tunnels.length}`;
+    }
+
+    ui.bcFabDot.setAttribute('data-state', fabState);
+    ui.bcFabLabel.textContent = fabText;
+    ui.bcFab.title = `点击打开强化输入框（${bridgeState.bcShortcut}）· 悬停查看本对话隧道状态`;
+
+    // Render hover popover with all tunnels bound to this conversation
+    ui.bcFabPop.hidden = !bridgeState.bcFabHover;
+    if (!bridgeState.bcFabHover) return;
+
+    ui.bcFabPopShortcut.textContent = bridgeState.bcShortcut;
+    ui.bcFabList.textContent = '';
+
+    const itemsToShow = convList.length > 0
+      ? convList.map((b) => ({ binding: b, active: activeByCwd.get(b.cwd) || null }))
+      : bridgeState.tunnels.map((t) => ({
+          binding: {
+            cwd: t.cwd,
+            hostName: bridgeState.hostname || '本机',
+            startPort: bridgeState.startPort,
+            portSpan: bridgeState.portSpan,
+            port: bridgeState.activePort,
+          },
+          active: t,
+        }));
+
+    if (itemsToShow.length === 0) {
+      const empty = el(
+        'div',
+        'bridge-hint',
+        bridgeState.status === 'ok'
+          ? '本对话暂无绑定隧道，点击下方打开强化框并用 # 选择目录。'
+          : '本机 Bridge 未连接（点击刷新重扫端口）。'
+      );
+      ui.bcFabList.appendChild(empty);
+    } else {
+      for (const { binding, active } of itemsToShow) {
+        const row = el('div', 'bc-fab-row');
+        const left = el('div', 'bc-fab-row-left');
+        const folder = binding.cwd.split('/').filter(Boolean).pop() || binding.cwd;
+        const tag = el('span', `bc-fab-tag ${active ? 'is-on' : 'is-off'}`, active ? '在线' : '离线');
+        const nameEl = el('span', 'bc-fab-name', `#${folder}`);
+        nameEl.title = `${binding.hostName || '本机'} · ${binding.cwd}`;
+        left.appendChild(tag);
+        left.appendChild(nameEl);
+
+        const actBtn = el('button', 'bridge-btn', active ? '填入' : '重连');
+        actBtn.type = 'button';
+        actBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          connectFolderAndInsert(binding, { preferReuse: Boolean(active) });
+        });
+        row.appendChild(left);
+        row.appendChild(actBtn);
+        ui.bcFabList.appendChild(row);
+      }
     }
   }
 
@@ -7596,7 +7819,7 @@
 
     // Per-conversation persisted # quick-reconnect card inside drawer (no stray top-left overlay!)
     const convKey = getCurrentConvKey();
-    const bound = convKey ? bridgeState.convBindings[convKey] : null;
+    const bound = getConvBindingsList(convKey)[0] || null;
     ui.bridgeConvSlot.textContent = '';
     if (bound && bound.cwd) {
       const card = el('div', 'bridge-conv-card');
@@ -7617,6 +7840,9 @@
     }
 
     ui.swBetterComposer.sw.setAttribute('aria-checked', String(bridgeState.betterComposerEnabled));
+    ui.bcShortcutField.hidden = !bridgeState.betterComposerEnabled;
+    if (document.activeElement !== ui.bcShortcutInput) ui.bcShortcutInput.value = bridgeState.bcShortcut;
+    syncFloatingComposerFab();
     ui.bridgeSshRow.textContent = '';
     if (bridgeState.sshHosts.length > 0) {
       bridgeState.sshHosts.slice(0, 6).forEach((h) => {
@@ -7804,7 +8030,7 @@
     restoreLastReloadNotice();
     bindNewChatClickListener();
     bindBridgeSlashListeners();
-    window.setInterval(() => { if (bridgeState.enabled) syncModelBridgePill(); }, 1200);
+    window.setInterval(() => { if (bridgeState.enabled) { syncModelBridgePill(); syncFloatingComposerFab(); } }, 1200);
     if (bridgeState.enabled) { syncModelBridgePill(); refreshBridgeData({ silent: true }); }
     ensureCurrentConversationTracked();
     syncSidebarConversations();
