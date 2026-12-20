@@ -366,23 +366,32 @@ function createMcpHandler(hostOps) {
         err.rpcCode = -32602;
         throw err;
       }
-      const res = hostOps.listSkills();
-      const lines =
-        res.skills.length === 0
-          ? ['No Antigravity skills found.']
-          : [
-              `Antigravity skills (${res.skills.length}):`,
-              ...res.skills.map((s) => {
-                const desc = s.description || '(no description)';
-                const extra = s.files.length > 0 ? ` [files: ${s.files.join(', ')}]` : '';
-                return `- [${s.scope}] ${s.name}: ${desc}${extra}`;
-              }),
-            ];
-      return {
-        text: lines.join('\n'),
-        structuredContent: res,
-        isError: false,
-      };
+      try {
+        const res = hostOps.listSkills();
+        const lines =
+          res.skills.length === 0
+            ? ['No Antigravity skills found.']
+            : [
+                `Antigravity skills (${res.skills.length}):`,
+                ...res.skills.map((s) => {
+                  const desc = s.description || '(no description)';
+                  const extra = s.files.length > 0 ? ` [files: ${s.files.join(', ')}]` : '';
+                  return `- [${s.scope}] ${s.name}: ${desc}${extra}`;
+                }),
+              ];
+        return {
+          text: lines.join('\n'),
+          structuredContent: res,
+          isError: false,
+        };
+      } catch (err) {
+        const payload = { error: err.message, code: err.code || 'SKILL_LIST_ERROR' };
+        return {
+          text: `Error listing skills: ${err.message}`,
+          structuredContent: payload,
+          isError: true,
+        };
+      }
     }
 
     if (name === 'read_skill') {

@@ -18,6 +18,7 @@ const {
   startAgent,
 } = require('../agent/src/cli');
 const { FRAME_TYPE, decodeFrame, encodeFrame } = require('../relay/src/frame');
+const { createLocalBridgeServer } = require('../agent/src/local-bridge');
 const WebSocket = require('../relay/node_modules/ws');
 
 function httpRequest(url, { method = 'GET', headers = {}, body = null } = {}) {
@@ -734,6 +735,7 @@ async function run() {
         ].join('\n')
       );
       fs.writeFileSync(path.join(globalSkillDir, 'scripts', 'send.sh'), '#!/bin/sh\necho ok\n');
+      fs.writeFileSync(path.join(globalSkillDir, '..notes.txt'), 'double-dot-prefix-ok\n');
 
       // Global skill that will be overridden by workspace skill of the same name
       const overriddenGlobalDir = path.join(skillHomeDir, '.gemini', 'config', 'skills', 'shared-skill');
@@ -831,6 +833,22 @@ async function run() {
       assert.strictEqual(readResFile.isError, false);
       assert.ok(readResFile.structuredContent.content.includes('echo ok'));
 
+      // read_skill allows legitimate filename starting with '..'
+      res = await mcpCall(
+        skillInfo.mcpUrl,
+        skillInfo.token,
+        {
+          jsonrpc: '2.0',
+          id: 2325,
+          method: 'tools/call',
+          params: { name: 'read_skill', arguments: { name: 'feishu-notify', file: '..notes.txt' } },
+        },
+        { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'read_skill' }
+      );
+      const doubleDotRes = JSON.parse(res.body.toString()).result;
+      assert.strictEqual(doubleDotRes.isError, false);
+      assert.ok(doubleDotRes.structuredContent.content.includes('double-dot-prefix-ok'));
+
       // read_skill path traversal blocked
       res = await mcpCall(
         skillInfo.mcpUrl,
@@ -886,7 +904,94 @@ async function run() {
       fs.rmSync(skillWorkDir, { recursive: true, force: true });
     }
 
-    console.log('\nAll 23 integration tests passed!');
+
+    // 24. Optional loopback-only local bridge server (auth, skills, projects, quick tunnel start/stop)
+    const bridgeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cab-bridge-home-'));
+    const bridgeWork = fs.mkdtempSync(path.join(os.tmpdir(), 'cab-bridge-work-'));
+    const bridgeSkillDir = path.join(bridgeHome, '.gemini', 'config', 'skills', 'demo-bridge-skill');
+    fs.mkdirSync(bridgeSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(bridgeSkillDir, 'SKILL.md'),
+      '---\nname: demo-bridge-skill\ndescription: Quick bridge skill\n---\n# Demo Bridge Skill\nHello!\n'
+    );
+    const fakeTunnels = [];
+    const bridge = createLocalBridgeServer({
+      port: 0,
+      token: 'cb_test_bridge_secret',
+      relay: baseUrl,
+      key: 'test-register-secret',
+      skillsHomeDir: bridgeHome,
+      spawnTunnelFn: async ({ cwd, ttlMs, skillsEnabled }) => {
+        const rec = {
+          tunnelId: 'deadbeef',
+          cwd,
+          mcpUrl: `${baseUrl}/t/deadbeef/mcp`,
+          relay: baseUrl,
+          ttlMs,
+          expiresAt: ttlMs ? new Date(Date.now() + ttlMs).toISOString() : null,
+          prompt: `PROMPT:${cwd}:skills=${skillsEnabled}`,
+        };
+        fakeTunnels.push(rec);
+        return rec;
+      },
+      listTunnelsFn: () => fakeTunnels,
+      resolveTunnelFn: (id) => {
+        const found = fakeTunnels.find((r) => r.tunnelId === id);
+        if (!found) throw new Error('Not found');
+        return found;
+      },
+      stopTunnelFn: async (rec) => {
+        const idx = fakeTunnels.indexOf(rec);
+        if (idx >= 0) fakeTunnels.splice(idx, 1);
+      },
+    });
+    try {
+      const bInfo = await bridge.start();
+      const bUrl = `http://127.0.0.1:${bInfo.port}`;
+      const authHeaders = { Authorization: 'Bearer cb_test_bridge_secret' };
+
+      // Health is open, authenticated routes reject missing token
+      let bRes = await httpRequest(`${bUrl}/health`);
+      assert.strictEqual(bRes.status, 200);
+      bRes = await httpRequest(`${bUrl}/skills`);
+      assert.strictEqual(bRes.status, 401);
+
+      // List & read Antigravity skill via bridge
+      bRes = await httpRequest(`${bUrl}/skills?cwd=${encodeURIComponent(bridgeWork)}`, { headers: authHeaders });
+      assert.strictEqual(bRes.status, 200);
+      const skillsData = JSON.parse(bRes.body.toString());
+      assert.strictEqual(skillsData.count, 1);
+      assert.strictEqual(skillsData.skills[0].name, 'demo-bridge-skill');
+
+      bRes = await httpRequest(`${bUrl}/skills/demo-bridge-skill?cwd=${encodeURIComponent(bridgeWork)}`, { headers: authHeaders });
+      assert.strictEqual(bRes.status, 200);
+      assert.ok(JSON.parse(bRes.body.toString()).skill.content.includes('Hello!'));
+
+      // Start & stop quick tunnel via bridge
+      bRes = await httpRequest(`${bUrl}/tunnels/start`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cwd: bridgeWork, ttl: '30m' }),
+      });
+      assert.strictEqual(bRes.status, 200);
+      const started = JSON.parse(bRes.body.toString());
+      assert.strictEqual(started.tunnel.tunnelId, 'deadbeef');
+      assert.ok(started.tunnel.prompt.includes('skills=true'));
+
+      bRes = await httpRequest(`${bUrl}/tunnels`, { headers: authHeaders });
+      assert.strictEqual(JSON.parse(bRes.body.toString()).count, 1);
+
+      bRes = await httpRequest(`${bUrl}/tunnels/deadbeef/stop`, { method: 'POST', headers: authHeaders });
+      assert.strictEqual(bRes.status, 200);
+      assert.strictEqual(fakeTunnels.length, 0);
+      console.log('[PASS] 24. Optional loopback-only local bridge server (auth, /skills, /tunnels)');
+    } finally {
+      await bridge.close();
+      fs.rmSync(bridgeHome, { recursive: true, force: true });
+      fs.rmSync(bridgeWork, { recursive: true, force: true });
+    }
+
+    console.log('\nAll 24 integration tests passed!');
   } finally {
     if (agentA) await agentA.stop();
     if (agentB) await agentB.stop();

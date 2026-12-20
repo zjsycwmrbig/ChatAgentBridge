@@ -106,6 +106,7 @@ chat-agent -t / --ttl <时长>               # 指定隧道生存期（也可通
 chat-agent --clipboard <auto|osc52|local>  # 指定剪贴板模式（SSH 下 auto 优先 OSC 52）
 chat-agent --no-copy                       # 关闭启动时自动复制
 chat-agent --no-skills                     # 关闭反重力 Skills 注入与只读工具
+chat-agent bridge [start|status|token|stop] # 可选本机桥接（仅监听 127.0.0.1，跨设备走 SSH 转发）
 chat-agent relay [URL|reset]               # 查看、切换或清除已保存的中转节点
 chat-agent key                             # 查看是否已保存注册密钥
 chat-agent prompt [show|edit|set|reset]    # 自定义提示词模板
@@ -116,7 +117,7 @@ chat-agent config                          # 查看非敏感配置
 
 ## Gemini 工作区用户脚本（自动允许 + 对话分区，可选）
 
-项目附带 [Gemini Auto-Allow & Spaces](userscripts/gemini-auto-allow.user.js)（`v2.2.0`），与 `chat-agent` 隧道彼此独立，仅在访问 `https://gemini.google.com/*` 时运行。脚本以隐藏在屏幕侧边的磁吸细条驻留，点击或快捷键展开悬浮毛玻璃抽屉，整合**按账号本地隔离的对话分区**与**多标签页后台自动允许**两项能力（从 1.x 升级会直接保留原有自动允许开关设置）。
+项目附带 [Gemini Auto-Allow & Spaces](userscripts/gemini-auto-allow.user.js)（`v2.3.0`），与 `chat-agent` 隧道彼此独立，仅在访问 `https://gemini.google.com/*` 时运行。脚本以隐藏在屏幕侧边的磁吸细条驻留，点击或快捷键展开悬浮毛玻璃抽屉，整合**按账号本地隔离的对话分区**与**多标签页后台自动允许**两项能力（从 1.x 升级会直接保留原有自动允许开关设置）。
 
 ### 安装
 

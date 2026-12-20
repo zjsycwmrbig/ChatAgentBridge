@@ -42,7 +42,7 @@ function parseSkillFrontmatter(markdown) {
   if (!match) return {};
 
   const lines = match[1].split(/\r?\n/);
-  const result = {};
+  const result = Object.create(null);
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
@@ -95,9 +95,18 @@ function collectSkillResourceFiles(skillDir, options = {}) {
   const maxFiles = Number.isInteger(options.maxFiles) && options.maxFiles > 0 ? options.maxFiles : MAX_RESOURCE_FILES;
   const maxDepth = Number.isInteger(options.maxDepth) && options.maxDepth > 0 ? options.maxDepth : MAX_RESOURCE_DEPTH;
   const files = [];
+  const visitedDirs = new Set();
 
   const walk = (currentDir, relPrefix, depth) => {
     if (depth > maxDepth || files.length >= maxFiles) return;
+    let realCurrentDir;
+    try {
+      realCurrentDir = fs.realpathSync(currentDir);
+    } catch {
+      return;
+    }
+    if (visitedDirs.has(realCurrentDir)) return;
+    visitedDirs.add(realCurrentDir);
     let entries;
     try {
       entries = fs.readdirSync(currentDir, { withFileTypes: true });
@@ -174,6 +183,7 @@ function discoverAntigravitySkills(cwd, options = {}) {
         const fileStat = fs.statSync(candidateSkillFile);
         if (!fileStat.isFile()) continue;
         realSkillFile = fs.realpathSync(candidateSkillFile);
+        if (!isPathInsideDir(realDir, realSkillFile)) continue;
         const fd = fs.openSync(realSkillFile, 'r');
         try {
           const buf = Buffer.allocUnsafe(Math.min(fileStat.size, 16 * 1024));
@@ -219,7 +229,7 @@ function discoverAntigravitySkills(cwd, options = {}) {
 
 function isPathInsideDir(parentDir, targetPath) {
   const rel = path.relative(parentDir, targetPath);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 function resolveSkillFilePath(skill, relativeFile) {

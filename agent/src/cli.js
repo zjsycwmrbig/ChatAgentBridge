@@ -23,6 +23,16 @@ const {
 const { CHUNK_SIZE, decodeFrame } = require('./frame');
 const { createHostOps } = require('./host-ops');
 const { collectAntigravitySkillsSummary } = require('./skills');
+const {
+  DEFAULT_BRIDGE_PORT,
+  createLocalBridgeServer,
+  getLocalBridgeStatus,
+  loadOrCreateBridgeToken,
+  removeBridgeState,
+  spawnLocalBridgeDaemon,
+  stopLocalBridge,
+  writeBridgeState,
+} = require('./local-bridge');
 const { createAgentHttpBridge } = require('./http-handler');
 const {
   formatDuration,
@@ -51,7 +61,7 @@ const hasPython3 =
   spawnSync('python3', ['--version'], { stdio: 'ignore' }).status === 0;
 const REPOSITORY_URL = 'https://github.com/zjsycwmrbig/ChatAgentBridge.git';
 
-const BOOLEAN_FLAGS = new Set(['help', 'daemon', 'background', 'no-copy', 'no-skills', 'all', 'mcp']);
+const BOOLEAN_FLAGS = new Set(['help', 'daemon', 'background', 'no-copy', 'no-skills', 'all', 'mcp', 'reset']);
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -922,6 +932,12 @@ function printUsage() {
   chat-agent stop [tunnelId|all]    停止指定或全部后台隧道（别名: kill）
   chat-agent logs [tunnelId]        查看后台隧道日志路径与尾部日志
 
+可选本机桥接（供油猴脚本快捷开通道与 / 呼出反重力 Skills，默认关闭，仅监听 127.0.0.1）:
+  chat-agent bridge start [--port]  启动本机桥接守护进程（默认 17321）
+  chat-agent bridge status          查看桥接状态与 SSH 转发命令
+  chat-agent bridge token [--reset] 查看或重置油猴桥接鉴权 Token
+  chat-agent bridge stop            关闭本机桥接守护进程
+
 中转节点:
   chat-agent relay                  查看当前节点
   chat-agent relay <URL>            切换并保存中转节点
@@ -1225,6 +1241,122 @@ function runLogsCommand(args) {
   console.log(tail.join('\n'));
 }
 
+function runInternalBridgeDaemon() {
+  process.on('SIGHUP', () => {});
+  const port = Number(process.env.CHAT_AGENT_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
+  const logFile = process.env.CHAT_AGENT_BRIDGE_LOG_FILE || '';
+  const token = loadOrCreateBridgeToken();
+
+  const sendIpc = (payload) => {
+    if (typeof process.send === 'function' && process.connected) {
+      try {
+        process.send(payload);
+      } catch {}
+    }
+  };
+
+  let shuttingDown = false;
+  const bridge = createLocalBridgeServer({
+    port,
+    token,
+    cliPath: __filename,
+    onShutdown: () => {
+      removeBridgeState(process.pid);
+      process.exit(0);
+    },
+  });
+
+  const cleanup = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    removeBridgeState(process.pid);
+    bridge.close().then(() => process.exit(0));
+  };
+
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
+
+  bridge
+    .start()
+    .then(({ host, port: actualPort }) => {
+      const state = {
+        pid: process.pid,
+        host,
+        port: actualPort,
+        url: `http://${host}:${actualPort}`,
+        startedAt: new Date().toISOString(),
+        logFile,
+      };
+      writeBridgeState(state);
+      sendIpc({ type: 'ready', data: { ...state, token } });
+    })
+    .catch((err) => {
+      sendIpc({ type: 'error', message: err.message });
+      console.error(`[bridge] 启动失败: ${err.message}`);
+      process.exit(1);
+    });
+}
+
+async function runBridgeCommand(args) {
+  const action = args._[1] || 'status';
+  const userHost = `${os.userInfo().username}@${os.hostname()}`;
+
+  if (action === 'start') {
+    const port = args.port ? Number(args.port) : DEFAULT_BRIDGE_PORT;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`无效端口: ${args.port}`);
+    }
+    const info = await spawnLocalBridgeDaemon({ cliPath: __filename, port });
+    console.log(
+      info.reused
+        ? `[bridge] 本机桥接已在运行 (PID ${info.pid})`
+        : `[bridge] 本机桥接已启动 (PID ${info.pid}，仅监听 127.0.0.1)`
+    );
+    console.log(`  地址       : http://127.0.0.1:${info.port}`);
+    console.log(`  Token      : ${info.token}`);
+    console.log(`  SSH 转发   : ssh -fNL ${info.port}:127.0.0.1:${info.port} ${userHost}`);
+    return;
+  }
+
+  if (action === 'stop') {
+    const res = await stopLocalBridge();
+    if (!res.stopped) {
+      console.log('[bridge] 本机桥接未在运行。');
+    } else {
+      console.log(`[bridge] 已停止本机桥接 (PID ${res.pid})。`);
+    }
+    return;
+  }
+
+  if (action === 'token') {
+    const reset = args.reset === 'true';
+    const tok = loadOrCreateBridgeToken({ reset });
+    if (reset) {
+      console.error('[bridge] 已生成新 Token；如桥接正在运行，请执行 chat-agent bridge stop && chat-agent bridge start 使其生效。');
+    }
+    console.log(tok);
+    return;
+  }
+
+  if (action === 'status') {
+    const st = getLocalBridgeStatus();
+    if (!st.running) {
+      console.log('[bridge] 本机桥接未运行（可选项）。');
+      console.log('启动命令: chat-agent bridge start');
+      return;
+    }
+    const { pid, port, startedAt, logFile } = st.state;
+    console.log(`[bridge] 运行中 · PID=${pid} · http://127.0.0.1:${port}`);
+    console.log(`  启动时间   : ${startedAt}`);
+    if (logFile) console.log(`  日志文件   : ${logFile}`);
+    console.log(`  查看 Token : chat-agent bridge token`);
+    console.log(`  SSH 转发   : ssh -fNL ${port}:127.0.0.1:${port} ${userHost}`);
+    return;
+  }
+
+  throw new Error(`未知 bridge 子命令: ${action}（支持 start | stop | status | token）`);
+}
+
 function runInternalDaemon() {
   process.on('SIGHUP', () => {});
 
@@ -1375,6 +1507,13 @@ if (require.main === module) {
     }
   } else if (command === '__daemon') {
     runInternalDaemon();
+  } else if (command === '__bridge') {
+    runInternalBridgeDaemon();
+  } else if (command === 'bridge') {
+    runBridgeCommand(args).catch((err) => {
+      console.error(`[bridge] ${err.message}`);
+      process.exit(1);
+    });
   } else if (command === 'list' || command === 'ls' || command === 'ps') {
     try {
       runListCommand();
