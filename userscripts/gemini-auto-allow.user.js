@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto-Allow & Spaces
 // @namespace    https://gemini.google.com/
-// @version      2.3.0
+// @version      2.3.1
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.3.0';
+  const VERSION = '2.3.1';
   const LOG_PREFIX = '[Gemini Helper]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -127,8 +127,9 @@
   // 沿用 1.x 自动允许存储键，平滑升级不丢设置
   const STORAGE_KEYS = {
     bridgeEnabled: 'gemini_helper_bridge_enabled',
-    bridgeUrl: 'gemini_helper_bridge_url',
-    bridgeToken: 'gemini_helper_bridge_token',
+    bridgeStartPort: 'gemini_helper_bridge_start_port',
+    bridgePortSpan: 'gemini_helper_bridge_port_span',
+    bridgeActivePort: 'gemini_helper_bridge_active_port',
     bridgeCwd: 'gemini_helper_bridge_cwd',
     bridgeTtl: 'gemini_helper_bridge_ttl',
     bridgeProfiles: 'gemini_helper_bridge_profiles',
@@ -4763,7 +4764,7 @@
     host.id = ROOT_ID;
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const styleEl = document.createElement('style');
-    styleEl.textContent = buildStyles() + '\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--line); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--line); background: var(--surface); color: var(--fg);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--accent); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--line);\n  background: var(--surface); color: var(--fg); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--hover); }\n.bridge-btn.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--surface); border: 1px solid var(--line);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.slash-popup {\n  position: fixed; z-index: 2147483646; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--line);\n  background: var(--bg); color: var(--fg);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--hover); border-color: var(--line); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--surface); color: var(--muted); border: 1px solid var(--line);\n}\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.quick-reply-bar {\n  position: fixed; z-index: 2147483645; display: inline-flex; align-items: center; gap: 6px;\n  padding: 4px 8px 4px 10px; border-radius: 999px; border: 1px solid var(--line);\n  background: var(--bg); color: var(--fg); box-shadow: 0 8px 24px rgba(0,0,0,.28);\n  backdrop-filter: blur(12px); font-size: 11.5px; max-width: min(460px, 88vw);\n}\n.quick-reply-label {\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;\n}\n.quick-reply-btn {\n  padding: 3px 9px; border-radius: 999px; border: none; background: var(--accent);\n  color: #fff; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap;\n}\n.quick-reply-btn:hover { opacity: 0.92; }\n.quick-reply-clear {\n  border: none; background: transparent; color: var(--muted); cursor: pointer;\n  font-size: 13px; padding: 0 3px; line-height: 1;\n}\n.quick-reply-clear:hover { color: var(--fg); }\n';
+    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--line); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--line); background: var(--surface); color: var(--fg);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--accent); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--line);\n  background: var(--surface); color: var(--fg); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--hover); }\n.bridge-btn.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--surface); border: 1px solid var(--line);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--accent);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--line);\n  background: var(--bg); color: var(--fg);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--hover); border-color: var(--line); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--surface); color: var(--muted); border: 1px solid var(--line);\n}\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
     shadow.appendChild(styleEl);
 
     const shell = el('div', 'shell');
@@ -5070,7 +5071,7 @@
     const grpBridge = el('div', 'group');
     const swBridge = createSwitchRow(
       '本机桥接（# 文件夹 & / Skills）',
-      '默认关闭；仅连 127.0.0.1（跨设备走 SSH 本地端口转发）',
+      '默认关闭；免 Token 轮询 127.0.0.1 端口段（跨设备走 SSH 转发）',
       toggleBridgeEnabled
     );
     const bridgeBody = el('div', 'bridge-body');
@@ -5082,11 +5083,13 @@
     const bridgeStatusText = el('span', '', '未连接');
     bridgeStatusLeft.appendChild(bridgeDot);
     bridgeStatusLeft.appendChild(bridgeStatusText);
-    const bridgeRefreshBtn = el('button', 'bridge-btn', '检测/刷新');
+    const bridgeRefreshBtn = el('button', 'bridge-btn', '扫描/刷新');
     bridgeRefreshBtn.type = 'button';
     bridgeRefreshBtn.addEventListener('click', () => refreshBridgeData({ silent: false }));
     bridgeStatusRow.appendChild(bridgeStatusLeft);
     bridgeStatusRow.appendChild(bridgeRefreshBtn);
+
+    const bridgeConvSlot = el('div', '');
 
     const bridgeProfileRow = el('div', 'bridge-row');
     const bridgeProfileSelect = el('select', 'bridge-select');
@@ -5094,11 +5097,12 @@
       const idx = Number(bridgeProfileSelect.value);
       const pf = bridgeState.profiles[idx];
       if (!pf) return;
-      bridgeState.url = pf.url;
-      bridgeState.token = pf.token;
+      bridgeState.startPort = Number(pf.startPort) || 17321;
+      bridgeState.portSpan = Number(pf.portSpan) || 15;
+      bridgeState.activePort = 0;
       if (pf.cwd) bridgeState.cwd = pf.cwd;
-      saveRaw(STORAGE_KEYS.bridgeUrl, bridgeState.url, false);
-      saveRaw(STORAGE_KEYS.bridgeToken, bridgeState.token, false);
+      saveRaw(STORAGE_KEYS.bridgeStartPort, bridgeState.startPort, false);
+      saveRaw(STORAGE_KEYS.bridgePortSpan, bridgeState.portSpan, false);
       saveRaw(STORAGE_KEYS.bridgeCwd, bridgeState.cwd, false);
       renderBridgePanel();
       refreshBridgeData({ silent: false });
@@ -5110,7 +5114,12 @@
       const name = window.prompt('输入 SSH 节点名称（如 Mac mini / moss）：', bridgeState.hostname || 'Mac mini');
       if (!name || !name.trim()) return;
       const next = bridgeState.profiles.filter((p) => p.name !== name.trim());
-      next.unshift({ name: name.trim(), url: bridgeState.url, token: bridgeState.token, cwd: bridgeState.cwd });
+      next.unshift({
+        name: name.trim(),
+        startPort: bridgeState.startPort,
+        portSpan: bridgeState.portSpan,
+        cwd: bridgeState.cwd,
+      });
       bridgeState.profiles = next.slice(0, 10);
       saveRaw(STORAGE_KEYS.bridgeProfiles, bridgeState.profiles, false);
       renderBridgePanel();
@@ -5119,27 +5128,33 @@
     bridgeProfileRow.appendChild(bridgeProfileSelect);
     bridgeProfileRow.appendChild(bridgeSaveProfileBtn);
 
-    const urlField = el('div', 'bridge-field');
-    urlField.appendChild(el('span', 'bridge-label', 'Bridge 地址（仅限 127.0.0.1 / localhost）'));
-    const bridgeUrlInput = el('input', 'bridge-input');
-    bridgeUrlInput.type = 'text';
-    bridgeUrlInput.placeholder = 'http://127.0.0.1:17321';
-    bridgeUrlInput.addEventListener('change', () => {
-      bridgeState.url = bridgeUrlInput.value.trim() || 'http://127.0.0.1:17321';
-      saveRaw(STORAGE_KEYS.bridgeUrl, bridgeState.url, false);
+    const portRow = el('div', 'bridge-row');
+    const portField = el('div', 'bridge-field');
+    portField.appendChild(el('span', 'bridge-label', '起始端口 (127.0.0.1)'));
+    const bridgePortInput = el('input', 'bridge-input');
+    bridgePortInput.type = 'number';
+    bridgePortInput.min = '1';
+    bridgePortInput.max = '65535';
+    bridgePortInput.addEventListener('change', () => {
+      bridgeState.startPort = Number(bridgePortInput.value) || 17321;
+      bridgeState.activePort = 0;
+      saveRaw(STORAGE_KEYS.bridgeStartPort, bridgeState.startPort, false);
     });
-    urlField.appendChild(bridgeUrlInput);
+    portField.appendChild(bridgePortInput);
 
-    const tokField = el('div', 'bridge-field');
-    tokField.appendChild(el('span', 'bridge-label', 'Bridge Token（运行 chat-agent bridge token 获取）'));
-    const bridgeTokenInput = el('input', 'bridge-input');
-    bridgeTokenInput.type = 'password';
-    bridgeTokenInput.placeholder = 'cb_...';
-    bridgeTokenInput.addEventListener('change', () => {
-      bridgeState.token = bridgeTokenInput.value.trim();
-      saveRaw(STORAGE_KEYS.bridgeToken, bridgeState.token, false);
+    const spanField = el('div', 'bridge-field');
+    spanField.appendChild(el('span', 'bridge-label', '轮询端口数'));
+    const bridgeSpanInput = el('input', 'bridge-input');
+    bridgeSpanInput.type = 'number';
+    bridgeSpanInput.min = '1';
+    bridgeSpanInput.max = '50';
+    bridgeSpanInput.addEventListener('change', () => {
+      bridgeState.portSpan = Math.max(1, Math.min(50, Number(bridgeSpanInput.value) || 15));
+      saveRaw(STORAGE_KEYS.bridgePortSpan, bridgeState.portSpan, false);
     });
-    tokField.appendChild(bridgeTokenInput);
+    spanField.appendChild(bridgeSpanInput);
+    portRow.appendChild(portField);
+    portRow.appendChild(spanField);
 
     const cwdField = el('div', 'bridge-field');
     cwdField.appendChild(el('span', 'bridge-label', '目标项目目录（cwd）'));
@@ -5178,13 +5193,13 @@
     const bridgeHint = el(
       'div',
       'bridge-hint',
-      '输入框敲 # 呼出本机/SSH 文件夹并自动记录到当前对话（支持一键快捷续连）；敲 / 呼出反重力 Skills（Enter 引用，Shift+Enter 内联）。'
+      '输入框敲 # 呼出本机/SSH 文件夹并持久记录到本对话；敲 / 呼出反重力 Skills（Enter 引用，Shift+Enter 内联）。'
     );
 
     bridgeBody.appendChild(bridgeStatusRow);
+    bridgeBody.appendChild(bridgeConvSlot);
     bridgeBody.appendChild(bridgeProfileRow);
-    bridgeBody.appendChild(urlField);
-    bridgeBody.appendChild(tokField);
+    bridgeBody.appendChild(portRow);
     bridgeBody.appendChild(cwdField);
     bridgeBody.appendChild(startRow);
     bridgeBody.appendChild(bridgeTunnelList);
@@ -5206,27 +5221,6 @@
     const slashList = el('div', 'slash-list');
     slashPopup.appendChild(slashHead);
     slashPopup.appendChild(slashList);
-
-    const quickReplyBar = el('div', 'quick-reply-bar');
-    quickReplyBar.hidden = true;
-    const quickReplyLabel = el('span', 'quick-reply-label', '');
-    const quickReplyBtn = el('button', 'quick-reply-btn', '一键续连填入');
-    quickReplyBtn.type = 'button';
-    quickReplyBtn.addEventListener('click', () => {
-      const convKey = getCurrentConvKey();
-      const bound = convKey ? bridgeState.convBindings[convKey] : null;
-      if (bound) connectFolderAndInsert(bound, { preferReuse: true });
-    });
-    const quickReplyClear = el('button', 'quick-reply-clear', '×');
-    quickReplyClear.type = 'button';
-    quickReplyClear.title = '清除本对话的 # 文件夹快捷绑定';
-    quickReplyClear.addEventListener('click', () => {
-      const convKey = getCurrentConvKey();
-      if (convKey) clearConvBinding(convKey);
-    });
-    quickReplyBar.appendChild(quickReplyLabel);
-    quickReplyBar.appendChild(quickReplyBtn);
-    quickReplyBar.appendChild(quickReplyClear);
 
     body.appendChild(spacesView);
     body.appendChild(enhanceView);
@@ -5317,7 +5311,6 @@
     shell.appendChild(drawer);
     shadow.appendChild(shell);
     shadow.appendChild(slashPopup);
-    shadow.appendChild(quickReplyBar);
     document.body.appendChild(host);
 
     ui = {
@@ -5372,9 +5365,10 @@
       bridgeBody,
       bridgeDot,
       bridgeStatusText,
+      bridgeConvSlot,
       bridgeProfileSelect,
-      bridgeUrlInput,
-      bridgeTokenInput,
+      bridgePortInput,
+      bridgeSpanInput,
       bridgeCwdInput,
       bridgeProjRow,
       bridgeTtlSelect,
@@ -5383,8 +5377,6 @@
       slashHeadTitle,
       slashHeadHint,
       slashList,
-      quickReplyBar,
-      quickReplyLabel,
       footRight,
       toast,
     };
@@ -6076,7 +6068,6 @@
     ui.swHover.sw.setAttribute('aria-checked', String(state.hoverOpen));
     ui.swDebug.sw.setAttribute('aria-checked', String(state.debug));
     renderBridgePanel();
-    renderQuickReplyBar();
 
     ui.footRight.textContent = state.tabPaused ? '恢复本页自动允许' : '暂停本页自动允许';
     ui.toast.textContent = state.toast || '';
@@ -6386,15 +6377,15 @@
 
 
   // =========================================================================
-  // Optional Local Bridge (127.0.0.1 / SSH port-forward only)
-  // - `/` quick menu: Antigravity Skills + /tunnel
-  // - `#` quick menu: Local & SSH-forwarded project folders (auto-connect)
-  // - Per-conversation persistent `#` binding with 1-click quick-reply pill
+  // Optional Local Bridge (Tokenless 127.0.0.1 + Port Range Scan + SSH Tunnel)
+  // - `#` quick menu in Gemini composer: local/SSH folders + persistent per-conv binding
+  // - `/` quick menu in Gemini composer: Antigravity Skills + /tunnel
   // =========================================================================
   const bridgeState = {
     enabled: Boolean(loadRaw(STORAGE_KEYS.bridgeEnabled, false)),
-    url: String(loadRaw(STORAGE_KEYS.bridgeUrl, 'http://127.0.0.1:17321') || 'http://127.0.0.1:17321'),
-    token: String(loadRaw(STORAGE_KEYS.bridgeToken, '') || ''),
+    startPort: Number(loadRaw(STORAGE_KEYS.bridgeStartPort, 17321)) || 17321,
+    portSpan: Number(loadRaw(STORAGE_KEYS.bridgePortSpan, 15)) || 15,
+    activePort: Number(loadRaw(STORAGE_KEYS.bridgeActivePort, 0)) || 0,
     cwd: String(loadRaw(STORAGE_KEYS.bridgeCwd, '') || ''),
     ttl: String(loadRaw(STORAGE_KEYS.bridgeTtl, '2h') || '2h'),
     profiles: Array.isArray(loadRaw(STORAGE_KEYS.bridgeProfiles, []))
@@ -6405,7 +6396,7 @@
       typeof loadRaw(STORAGE_KEYS.bridgeConvBindings, null) === 'object'
         ? loadRaw(STORAGE_KEYS.bridgeConvBindings, {})
         : {},
-    status: 'idle', // idle | ok | err
+    status: 'idle',
     statusText: '未连接',
     hostname: '',
     tunnels: [],
@@ -6413,7 +6404,7 @@
     skills: [],
     skillsFetchedAt: 0,
     popupOpen: false,
-    popupTrigger: '/', // '/' | '#'
+    popupTrigger: '/',
     popupItems: [],
     popupIndex: 0,
     popupQuery: '',
@@ -6433,63 +6424,41 @@
     if (!convKey || !binding || !binding.cwd) return;
     bridgeState.convBindings[convKey] = {
       hostName: binding.hostName || bridgeState.hostname || '本机',
-      url: binding.url || bridgeState.url,
-      token: binding.token || bridgeState.token,
+      startPort: Number(binding.startPort || bridgeState.startPort) || 17321,
+      portSpan: Number(binding.portSpan || bridgeState.portSpan) || 15,
+      port: Number(binding.port || bridgeState.activePort || bridgeState.startPort) || 17321,
       cwd: binding.cwd,
       ttl: binding.ttl || bridgeState.ttl || '2h',
       lastLinkedAt: Date.now(),
     };
-    // Cap persisted bindings at 120 most recent conversations
     const entries = Object.entries(bridgeState.convBindings);
     if (entries.length > 120) {
       entries.sort((a, b) => (b[1].lastLinkedAt || 0) - (a[1].lastLinkedAt || 0));
       bridgeState.convBindings = Object.fromEntries(entries.slice(0, 120));
     }
     saveRaw(STORAGE_KEYS.bridgeConvBindings, bridgeState.convBindings, false);
-    renderQuickReplyBar();
+    renderBridgePanel();
   }
 
   function clearConvBinding(convKey) {
     if (!convKey || !bridgeState.convBindings[convKey]) return;
     delete bridgeState.convBindings[convKey];
     saveRaw(STORAGE_KEYS.bridgeConvBindings, bridgeState.convBindings, false);
-    renderQuickReplyBar();
+    renderBridgePanel();
   }
 
-  function normalizeLoopbackBridgeUrl(raw) {
-    const text = String(raw || '').trim().replace(/\/+$/, '');
-    if (!text) return 'http://127.0.0.1:17321';
-    let parsed;
-    try {
-      parsed = new URL(text);
-    } catch {
-      throw new Error('Bridge 地址格式无效，仅支持 http://127.0.0.1:<端口> 或 http://localhost:<端口>');
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error('Bridge 协议仅支持 http/https');
-    }
-    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
-      throw new Error('出于安全限制，Bridge 仅允许连接 127.0.0.1 / localhost（跨设备请使用 SSH 本地端口转发）');
-    }
-    return `${parsed.protocol}//${parsed.host}`;
-  }
-
-  function bridgeRequest(method, apiPath, bodyObj = null, overrideConn = null) {
+  function rawLoopbackRequest(port, method, apiPath, bodyObj = null, timeout = 8000) {
     return new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest !== 'function') {
         reject(new Error('当前脚本管理器未启用 GM_xmlhttpRequest'));
         return;
       }
-      let base;
-      try {
-        base = normalizeLoopbackBridgeUrl((overrideConn && overrideConn.url) || bridgeState.url);
-      } catch (err) {
-        reject(err);
+      const pNum = Number(port);
+      if (!Number.isInteger(pNum) || pNum < 1 || pNum > 65535) {
+        reject(new Error(`无效端口: ${port}`));
         return;
       }
-      const tok = overrideConn && overrideConn.token !== undefined ? overrideConn.token : bridgeState.token;
       const headers = {};
-      if (tok) headers.Authorization = `Bearer ${tok}`;
       let data;
       if (bodyObj !== null) {
         headers['Content-Type'] = 'application/json';
@@ -6497,10 +6466,10 @@
       }
       GM_xmlhttpRequest({
         method,
-        url: `${base}${apiPath}`,
+        url: `http://127.0.0.1:${pNum}${apiPath}`,
         headers,
         data,
-        timeout: 15000,
+        timeout,
         onload: (resp) => {
           let parsed = null;
           try {
@@ -6509,20 +6478,91 @@
           if (resp.status >= 200 && resp.status < 300) {
             resolve(parsed || { ok: true });
           } else {
-            const msg = (parsed && parsed.error) || `HTTP ${resp.status}`;
-            reject(new Error(msg));
+            reject(new Error((parsed && parsed.error) || `HTTP ${resp.status}`));
           }
         },
-        onerror: () => reject(new Error('无法连接到本机 Bridge（请先运行 chat-agent bridge start 或检查 SSH 转发）')),
-        ontimeout: () => reject(new Error('连接本机 Bridge 超时')),
+        onerror: () => reject(new Error(`127.0.0.1:${pNum} 无响应`)),
+        ontimeout: () => reject(new Error(`127.0.0.1:${pNum} 超时`)),
       });
     });
   }
 
+  async function discoverBridgePort(startPort, portSpan, preferredPort = 0) {
+    const start = Math.max(1, Math.min(65535, Number(startPort) || 17321));
+    const span = Math.max(1, Math.min(50, Number(portSpan) || 15));
+    const candidates = [];
+    if (preferredPort >= start && preferredPort < start + span) {
+      candidates.push(preferredPort);
+    }
+    for (let i = 0; i < span; i += 1) {
+      const p = start + i;
+      if (p <= 65535 && !candidates.includes(p)) candidates.push(p);
+    }
+    for (const p of candidates) {
+      try {
+        const h = await rawLoopbackRequest(p, 'GET', '/health', null, 900);
+        if (h && h.ok && h.service === 'chat-agent-local-bridge') {
+          return { port: p, health: h };
+        }
+      } catch {}
+    }
+    throw new Error(`未在 127.0.0.1:${start}..${Math.min(65535, start + span - 1)} 检测到本机 Bridge`);
+  }
+
+  async function bridgeRequest(method, apiPath, bodyObj = null, override = null) {
+    const startPort = (override && override.startPort) || bridgeState.startPort;
+    const portSpan = (override && override.portSpan) || bridgeState.portSpan;
+    const pref = (override && override.port) || bridgeState.activePort || 0;
+    if (pref > 0) {
+      try {
+        return await rawLoopbackRequest(pref, method, apiPath, bodyObj, 15000);
+      } catch {}
+    }
+    const found = await discoverBridgePort(startPort, portSpan, pref);
+    if (!override) {
+      bridgeState.activePort = found.port;
+      saveRaw(STORAGE_KEYS.bridgeActivePort, found.port, false);
+    }
+    return rawLoopbackRequest(found.port, method, apiPath, bodyObj, 15000);
+  }
+
   function findComposerEditor() {
+    const directSelectors = [
+      'rich-textarea .ql-editor[contenteditable="true"]',
+      '.ql-editor[contenteditable="true"]',
+      'rich-textarea [role="textbox"][contenteditable="true"]',
+      '[role="textbox"][contenteditable="true"]',
+      'input-area-v2 [contenteditable="true"]',
+      'textarea[aria-label]',
+    ];
+    for (const sel of directSelectors) {
+      const node = document.querySelector(sel);
+      if (node && !isElementInsideHelper(node) && !isElementInsideSidenav(node)) return node;
+    }
     const root = findComposerRoot();
     if (!root) return null;
-    return root.querySelector('[role="textbox"][contenteditable="true"], textarea');
+    return root.querySelector('[contenteditable="true"], textarea');
+  }
+
+  function getTextBeforeCaret(editor) {
+    if (!editor) return '';
+    if (editor.tagName === 'TEXTAREA') {
+      const pos = typeof editor.selectionStart === 'number' ? editor.selectionStart : String(editor.value || '').length;
+      return String(editor.value || '').slice(0, pos);
+    }
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      if (editor.contains(range.startContainer)) {
+        try {
+          const pre = document.createRange();
+          pre.setStart(editor, 0);
+          pre.setEnd(range.startContainer, range.startOffset);
+          return pre.toString();
+        } catch {}
+      }
+    }
+    return String(editor.innerText || editor.textContent || '');
   }
 
   function insertTextIntoComposer(text, { replaceTrigger = '' } = {}) {
@@ -6555,26 +6595,38 @@
       const sel = window.getSelection();
       if (replaceTrigger && sel && sel.rangeCount > 0) {
         const range = sel.getRangeAt(0);
-        if (range.startContainer && range.startContainer.nodeType === Node.TEXT_NODE) {
-          const raw = String(range.startContainer.textContent || '');
-          const upTo = raw.slice(0, range.startOffset);
-          const m = triggerRe.exec(upTo);
-          if (m) {
-            const delRange = document.createRange();
-            delRange.setStart(range.startContainer, range.startOffset - m[2].length);
-            delRange.setEnd(range.startContainer, range.startOffset);
-            sel.removeAllRanges();
-            sel.addRange(delRange);
+        if (editor.contains(range.startContainer)) {
+          if (range.startContainer.nodeType === Node.TEXT_NODE) {
+            const raw = String(range.startContainer.textContent || '');
+            const upTo = raw.slice(0, range.startOffset);
+            const m = triggerRe.exec(upTo);
+            if (m) {
+              const delRange = document.createRange();
+              delRange.setStart(range.startContainer, range.startOffset - m[2].length);
+              delRange.setEnd(range.startContainer, range.startOffset);
+              sel.removeAllRanges();
+              sel.addRange(delRange);
+            }
+          } else {
+            // Quill sometimes places caret on <p> element after typing trigger char
+            const pre = document.createRange();
+            pre.setStart(editor, 0);
+            pre.setEnd(range.startContainer, range.startOffset);
+            const preStr = pre.toString();
+            const m = triggerRe.exec(preStr);
+            if (m && typeof sel.modify === 'function') {
+              for (let i = 0; i < m[2].length; i += 1) {
+                sel.modify('extend', 'backward', 'character');
+              }
+            }
           }
         }
-      } else if (!replaceTrigger) {
+      } else if (!replaceTrigger && sel) {
         const endRange = document.createRange();
         endRange.selectNodeContents(editor);
         endRange.collapse(false);
-        if (sel) {
-          sel.removeAllRanges();
-          sel.addRange(endRange);
-        }
+        sel.removeAllRanges();
+        sel.addRange(endRange);
       }
       if (typeof document.execCommand === 'function' && document.execCommand('insertText', false, text)) {
         editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
@@ -6589,34 +6641,36 @@
   async function refreshBridgeData({ silent = false } = {}) {
     if (!bridgeState.enabled) return;
     try {
-      const health = await bridgeRequest('GET', '/health');
-      bridgeState.hostname = health.hostname || '';
-      if (!bridgeState.token) {
-        bridgeState.status = 'err';
-        bridgeState.statusText = `已连上 ${bridgeState.hostname || '127.0.0.1'}，请填写 Token`;
-        renderBridgePanel();
-        return;
-      }
+      const found = await discoverBridgePort(
+        bridgeState.startPort,
+        bridgeState.portSpan,
+        bridgeState.activePort
+      );
+      bridgeState.activePort = found.port;
+      saveRaw(STORAGE_KEYS.bridgeActivePort, found.port, false);
+      bridgeState.hostname = (found.health && found.health.hostname) || '';
       const cwdQ = bridgeState.cwd ? `?cwd=${encodeURIComponent(bridgeState.cwd)}` : '';
       const [tunnelsRes, skillsRes, projRes] = await Promise.all([
-        bridgeRequest('GET', '/tunnels'),
-        bridgeRequest('GET', `/skills${cwdQ}`),
-        bridgeRequest('GET', '/projects').catch(() => ({ projects: [] })),
+        rawLoopbackRequest(found.port, 'GET', '/tunnels'),
+        rawLoopbackRequest(found.port, 'GET', `/skills${cwdQ}`),
+        rawLoopbackRequest(found.port, 'GET', '/projects').catch(() => ({ projects: [] })),
       ]);
       bridgeState.tunnels = Array.isArray(tunnelsRes.tunnels) ? tunnelsRes.tunnels : [];
       bridgeState.skills = Array.isArray(skillsRes.skills) ? skillsRes.skills : [];
       bridgeState.projects = Array.isArray(projRes.projects) ? projRes.projects : [];
       bridgeState.skillsFetchedAt = Date.now();
       bridgeState.status = 'ok';
-      bridgeState.statusText = `已连接 · ${bridgeState.hostname || 'localhost'} · ${bridgeState.skills.length} skills`;
-      if (!silent) showToast(`桥接已连接（${bridgeState.skills.length} 个反重力技能）`);
+      bridgeState.statusText = `已连接 :${found.port} · ${bridgeState.hostname || 'localhost'} · ${bridgeState.skills.length} skills`;
+      if (!silent) showToast(`已连接 127.0.0.1:${found.port}（${bridgeState.skills.length} 个反重力技能）`);
     } catch (err) {
       bridgeState.status = 'err';
       bridgeState.statusText = err && err.message ? err.message : '连接失败';
       if (!silent) showToast(bridgeState.statusText);
     }
     renderBridgePanel();
-    renderQuickReplyBar();
+    if (bridgeState.popupOpen && bridgeState.popupEditor) {
+      updateQuickPopupFromEditor(bridgeState.popupEditor);
+    }
   }
 
   async function connectFolderAndInsert(target, { replaceTrigger = '', preferReuse = true } = {}) {
@@ -6629,19 +6683,21 @@
       showToast('请先填写或选择项目目录（cwd）');
       return;
     }
-    const conn = {
-      url: (target && target.url) || bridgeState.url,
-      token: target && target.token !== undefined ? target.token : bridgeState.token,
+    const override = {
+      startPort: (target && target.startPort) || bridgeState.startPort,
+      portSpan: (target && target.portSpan) || bridgeState.portSpan,
+      port: (target && target.port) || 0,
     };
     const hostName = (target && target.hostName) || bridgeState.hostname || '本机';
     const ttl = (target && target.ttl) || bridgeState.ttl || '2h';
 
     try {
+      const found = await discoverBridgePort(override.startPort, override.portSpan, override.port);
       let promptToInsert = '';
       let tunnelId = '';
       if (preferReuse) {
         try {
-          const listRes = await bridgeRequest('GET', '/tunnels', null, conn);
+          const listRes = await rawLoopbackRequest(found.port, 'GET', '/tunnels');
           const match = (listRes.tunnels || []).find((t) => t.cwd === cwd && t.prompt);
           if (match) {
             promptToInsert = match.prompt;
@@ -6650,8 +6706,8 @@
         } catch {}
       }
       if (!promptToInsert) {
-        showToast(`正在连接 ${hostName}: ${cwd.split('/').filter(Boolean).pop() || cwd}…`);
-        const res = await bridgeRequest('POST', '/tunnels/start', { cwd, ttl }, conn);
+        showToast(`正在连接 ${hostName}:${found.port} → ${cwd.split('/').filter(Boolean).pop() || cwd}…`);
+        const res = await rawLoopbackRequest(found.port, 'POST', '/tunnels/start', { cwd, ttl }, 20000);
         if (res && res.tunnel && res.tunnel.prompt) {
           promptToInsert = res.tunnel.prompt;
           tunnelId = res.tunnel.tunnelId;
@@ -6666,7 +6722,14 @@
       saveRaw(STORAGE_KEYS.bridgeCwd, cwd, false);
       const convKey = getCurrentConvKey();
       if (convKey) {
-        saveConvBinding(convKey, { hostName, url: conn.url, token: conn.token, cwd, ttl });
+        saveConvBinding(convKey, {
+          hostName: (found.health && found.health.hostname) || hostName,
+          startPort: override.startPort,
+          portSpan: override.portSpan,
+          port: found.port,
+          cwd,
+          ttl,
+        });
       }
       showToast(`已接入 ${hostName} 通道 ${tunnelId} 并填入输入框`);
       refreshBridgeData({ silent: true });
@@ -6692,7 +6755,7 @@
     ui.slashPopup.hidden = false;
     if (bridgeState.popupTrigger === '#') {
       ui.slashHeadTitle.textContent = '# 连接本机 / SSH 文件夹';
-      ui.slashHeadHint.textContent = 'Enter 复用或新开通道 · Shift+Enter 强制新开';
+      ui.slashHeadHint.textContent = 'Enter 复用或新开 · Shift+Enter 强制新开';
     } else {
       ui.slashHeadTitle.textContent = '/ 反重力 Skills & 快捷指令';
       ui.slashHeadHint.textContent = 'Enter 引用 read_skill · Shift+Enter 内联正文';
@@ -6711,7 +6774,7 @@
       row.setAttribute('data-active', String(idx === bridgeState.popupIndex));
       const top = el('div', 'slash-item-top');
       const prefix = bridgeState.popupTrigger === '#' ? '#' : '/';
-      top.appendChild(el('span', 'slash-name', `${prefix}${item.name}`));
+      top.appendChild(el('span', 'slash-name', item.rawLabel || `${prefix}${item.name}`));
       top.appendChild(el('span', 'slash-scope', item.scope));
       row.appendChild(top);
       row.appendChild(el('div', 'slash-desc', item.description || ''));
@@ -6727,6 +6790,11 @@
     const trigger = bridgeState.popupTrigger;
     closeQuickPopup();
     if (!item) return;
+
+    if (item.builtin === 'refresh') {
+      await refreshBridgeData({ silent: false });
+      return;
+    }
 
     if (trigger === '#') {
       await connectFolderAndInsert(item, { replaceTrigger: '#', preferReuse: !shiftKey });
@@ -6759,10 +6827,10 @@
   function buildFolderCandidates(query) {
     const seen = new Set();
     const list = [];
-    const pushFolder = (cwd, hostName, url, token, tag) => {
+    const pushFolder = (cwd, hostName, startPort, portSpan, port, tag) => {
       const clean = String(cwd || '').trim();
       if (!clean) return;
-      const key = `${url || bridgeState.url}::${clean}`;
+      const key = `${startPort || bridgeState.startPort}::${clean}`;
       if (seen.has(key)) return;
       seen.add(key);
       const base = clean.split('/').filter(Boolean).pop() || clean;
@@ -6772,42 +6840,38 @@
         description: clean,
         cwd: clean,
         hostName,
-        url: url || bridgeState.url,
-        token: token !== undefined ? token : bridgeState.token,
+        startPort: startPort || bridgeState.startPort,
+        portSpan: portSpan || bridgeState.portSpan,
+        port: port || 0,
       });
     };
 
-    // 1. Current conversation's persisted # binding first
     const convKey = getCurrentConvKey();
     const bound = convKey ? bridgeState.convBindings[convKey] : null;
     if (bound) {
-      pushFolder(bound.cwd, bound.hostName || '上次绑定', bound.url, bound.token, '本对话上次');
+      pushFolder(bound.cwd, bound.hostName || '上次绑定', bound.startPort, bound.portSpan, bound.port, '本对话上次');
     }
-    // 2. Active tunnels on current bridge
     const curHost = bridgeState.hostname || '本机';
     for (const t of bridgeState.tunnels) {
-      pushFolder(t.cwd, curHost, bridgeState.url, bridgeState.token, '在线');
+      pushFolder(t.cwd, curHost, bridgeState.startPort, bridgeState.portSpan, bridgeState.activePort, '在线');
     }
-    // 3. Configured default cwd & recent projects on current bridge
     if (bridgeState.cwd) {
-      pushFolder(bridgeState.cwd, curHost, bridgeState.url, bridgeState.token, '默认');
+      pushFolder(bridgeState.cwd, curHost, bridgeState.startPort, bridgeState.portSpan, bridgeState.activePort, '默认');
     }
     for (const dir of bridgeState.projects) {
-      pushFolder(dir, curHost, bridgeState.url, bridgeState.token, '最近');
+      pushFolder(dir, curHost, bridgeState.startPort, bridgeState.portSpan, bridgeState.activePort, '最近');
     }
-    // 4. Saved SSH-forwarded host profiles
     for (const pf of bridgeState.profiles) {
       if (pf && pf.cwd) {
-        pushFolder(pf.cwd, pf.name || 'SSH', pf.url, pf.token, 'SSH');
+        pushFolder(pf.cwd, pf.name || 'SSH', pf.startPort, pf.portSpan, 0, 'SSH');
       }
     }
-    // 5. If user typed an explicit path after `#` (e.g. `#/Users/xiyu/code/foo` or `#~/code/foo`)
     if (query && (query.startsWith('/') || query.startsWith('~/'))) {
-      pushFolder(query, curHost, bridgeState.url, bridgeState.token, '直接路径');
+      pushFolder(query, curHost, bridgeState.startPort, bridgeState.portSpan, bridgeState.activePort, '直接路径');
     }
 
     const q = String(query || '').toLowerCase();
-    return list
+    const filtered = list
       .filter(
         (it) =>
           !q ||
@@ -6816,6 +6880,22 @@
           it.scope.toLowerCase().includes(q)
       )
       .slice(0, 12);
+
+    if (filtered.length === 0) {
+      return [
+        {
+          name: 'refresh',
+          rawLabel: '重新扫描本机 Bridge',
+          scope: `${bridgeState.startPort}..${bridgeState.startPort + bridgeState.portSpan - 1}`,
+          builtin: 'refresh',
+          description:
+            bridgeState.status === 'ok'
+              ? '可直接输入 #/绝对路径 或先在抽屉设置项目目录'
+              : `未检测到 Bridge（请运行 chat-agent bridge start）`,
+        },
+      ];
+    }
+    return filtered;
   }
 
   function updateQuickPopupFromEditor(editor) {
@@ -6823,24 +6903,7 @@
       closeQuickPopup();
       return;
     }
-    let beforeCaret = '';
-    if (editor.tagName === 'TEXTAREA') {
-      const pos = typeof editor.selectionStart === 'number' ? editor.selectionStart : 0;
-      beforeCaret = String(editor.value || '').slice(0, pos);
-    } else {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) {
-        closeQuickPopup();
-        return;
-      }
-      const range = sel.getRangeAt(0);
-      if (!editor.contains(range.startContainer) || range.startContainer.nodeType !== Node.TEXT_NODE) {
-        closeQuickPopup();
-        return;
-      }
-      beforeCaret = String(range.startContainer.textContent || '').slice(0, range.startOffset);
-    }
-
+    const beforeCaret = getTextBeforeCaret(editor);
     const mHash = /(?:^|\s)#([^\s]*)$/.exec(beforeCaret);
     const mSlash = !mHash ? /(?:^|\s)\/([^\s]*)$/.exec(beforeCaret) : null;
     if (!mHash && !mSlash) {
@@ -6890,45 +6953,23 @@
     renderQuickPopup();
   }
 
-  function renderQuickReplyBar() {
-    if (!ui || !ui.quickReplyBar) return;
-    if (!bridgeState.enabled) {
-      ui.quickReplyBar.hidden = true;
-      return;
-    }
-    const convKey = getCurrentConvKey();
-    const binding = convKey ? bridgeState.convBindings[convKey] : null;
-    if (!binding || !binding.cwd) {
-      ui.quickReplyBar.hidden = true;
-      return;
-    }
-    const editor = findComposerEditor();
-    if (!editor) {
-      ui.quickReplyBar.hidden = true;
-      return;
-    }
-    const rect = editor.getBoundingClientRect();
-    if (!rect || rect.width === 0 || rect.height === 0) {
-      ui.quickReplyBar.hidden = true;
-      return;
-    }
-    const folder = binding.cwd.split('/').filter(Boolean).pop() || binding.cwd;
-    ui.quickReplyLabel.textContent = `#${folder} (${binding.hostName || '本机'})`;
-    ui.quickReplyLabel.title = binding.cwd;
-    ui.quickReplyBar.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - 360))}px`;
-    ui.quickReplyBar.style.bottom = `${Math.max(12, window.innerHeight - rect.top + 8)}px`;
-    ui.quickReplyBar.hidden = false;
-  }
-
   function bindBridgeSlashListeners() {
+    const onEditorActivity = (e) => {
+      if (!bridgeState.enabled) return;
+      const editor = findComposerEditor();
+      if (editor && (e.target === editor || editor.contains(e.target) || document.activeElement === editor)) {
+        updateQuickPopupFromEditor(editor);
+      }
+    };
+    document.addEventListener('input', onEditorActivity, true);
     document.addEventListener(
-      'input',
+      'keyup',
       (e) => {
         if (!bridgeState.enabled) return;
-        const editor = findComposerEditor();
-        if (editor && (e.target === editor || editor.contains(e.target))) {
-          updateQuickPopupFromEditor(editor);
+        if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape', 'Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) {
+          return;
         }
+        onEditorActivity(e);
       },
       true
     );
@@ -6968,12 +7009,6 @@
       },
       true
     );
-    window.addEventListener('resize', () => {
-      if (bridgeState.enabled) renderQuickReplyBar();
-    });
-    window.setInterval(() => {
-      if (bridgeState.enabled) renderQuickReplyBar();
-    }, 1500);
   }
 
   function toggleBridgeEnabled() {
@@ -6981,12 +7016,11 @@
     saveRaw(STORAGE_KEYS.bridgeEnabled, bridgeState.enabled, false);
     if (!bridgeState.enabled) {
       closeQuickPopup();
-      renderQuickReplyBar();
     } else {
       refreshBridgeData({ silent: true });
     }
     renderBridgePanel();
-    showToast(bridgeState.enabled ? '已启用本机桥接（支持 # 选文件夹、/ 呼出 Skills 与对话快捷续连）' : '已关闭本机桥接');
+    showToast(bridgeState.enabled ? '已启用本机桥接（免 Token 自动端口扫描，支持 # 与 /）' : '已关闭本机桥接');
   }
 
   function renderBridgePanel() {
@@ -6997,10 +7031,32 @@
 
     ui.bridgeDot.setAttribute('data-state', bridgeState.status);
     ui.bridgeStatusText.textContent = bridgeState.statusText;
-    if (document.activeElement !== ui.bridgeUrlInput) ui.bridgeUrlInput.value = bridgeState.url;
-    if (document.activeElement !== ui.bridgeTokenInput) ui.bridgeTokenInput.value = bridgeState.token;
+    if (document.activeElement !== ui.bridgePortInput) ui.bridgePortInput.value = String(bridgeState.startPort);
+    if (document.activeElement !== ui.bridgeSpanInput) ui.bridgeSpanInput.value = String(bridgeState.portSpan);
     if (document.activeElement !== ui.bridgeCwdInput) ui.bridgeCwdInput.value = bridgeState.cwd;
     ui.bridgeTtlSelect.value = bridgeState.ttl;
+
+    // Per-conversation persisted # quick-reconnect card inside drawer (no stray top-left overlay!)
+    const convKey = getCurrentConvKey();
+    const bound = convKey ? bridgeState.convBindings[convKey] : null;
+    ui.bridgeConvSlot.textContent = '';
+    if (bound && bound.cwd) {
+      const card = el('div', 'bridge-conv-card');
+      const folder = bound.cwd.split('/').filter(Boolean).pop() || bound.cwd;
+      const meta = el('span', 'bridge-tunnel-meta', `上次 #${folder} (${bound.hostName || '本机'})`);
+      meta.title = bound.cwd;
+      const btnRe = el('button', 'bridge-btn primary', '一键续连');
+      btnRe.type = 'button';
+      btnRe.addEventListener('click', () => connectFolderAndInsert(bound, { preferReuse: true }));
+      const btnClr = el('button', 'bridge-btn', '×');
+      btnClr.type = 'button';
+      btnClr.title = '清除本对话绑定';
+      btnClr.addEventListener('click', () => clearConvBinding(convKey));
+      card.appendChild(meta);
+      card.appendChild(btnRe);
+      card.appendChild(btnClr);
+      ui.bridgeConvSlot.appendChild(card);
+    }
 
     ui.bridgeProfileSelect.textContent = '';
     const defaultOpt = document.createElement('option');
@@ -7010,7 +7066,7 @@
     bridgeState.profiles.forEach((pf, idx) => {
       const opt = document.createElement('option');
       opt.value = String(idx);
-      opt.textContent = `${pf.name} (${pf.url})`;
+      opt.textContent = `${pf.name} (:${pf.startPort || 17321})`;
       ui.bridgeProfileSelect.appendChild(opt);
     });
 
@@ -7042,12 +7098,13 @@
         btnUse.addEventListener('click', () => {
           if (t.prompt) {
             insertTextIntoComposer(t.prompt);
-            const convKey = getCurrentConvKey();
-            if (convKey && t.cwd) {
-              saveConvBinding(convKey, {
+            const ck = getCurrentConvKey();
+            if (ck && t.cwd) {
+              saveConvBinding(ck, {
                 hostName: bridgeState.hostname || '本机',
-                url: bridgeState.url,
-                token: bridgeState.token,
+                startPort: bridgeState.startPort,
+                portSpan: bridgeState.portSpan,
+                port: bridgeState.activePort,
                 cwd: t.cwd,
                 ttl: bridgeState.ttl,
               });

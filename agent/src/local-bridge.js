@@ -1,6 +1,5 @@
 'use strict';
 
-const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -25,6 +24,7 @@ const {
 const { parseDuration } = require('./ttl');
 
 const DEFAULT_BRIDGE_PORT = 17321;
+const DEFAULT_BRIDGE_PORT_SPAN = 15;
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_SKILL_INLINE_BYTES = 128 * 1024;
 const MAX_SAVED_PROJECTS = 20;
@@ -38,34 +38,12 @@ function getBridgeDir() {
   return dir;
 }
 
-function getBridgeTokenPath() {
-  return path.join(getBridgeDir(), 'bridge.token');
-}
-
 function getBridgeStatePath() {
   return path.join(getBridgeDir(), 'bridge.json');
 }
 
 function getProjectsPath() {
   return path.join(getBridgeDir(), 'projects.json');
-}
-
-function loadOrCreateBridgeToken(options = {}) {
-  const tokenPath = options.tokenPath || getBridgeTokenPath();
-  if (!options.reset && fs.existsSync(tokenPath)) {
-    const existing = fs.readFileSync(tokenPath, 'utf8').trim();
-    if (existing) return existing;
-  }
-  const token = `cb_${crypto.randomBytes(24).toString('hex')}`;
-  const dir = path.dirname(tokenPath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = `${tokenPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${token}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, tokenPath);
-  try {
-    fs.chmodSync(tokenPath, 0o600);
-  } catch {}
-  return token;
 }
 
 function readBridgeState() {
@@ -152,14 +130,6 @@ function expandHome(rawPath) {
   return text;
 }
 
-function constantTimeTokenEquals(provided, expected) {
-  if (!provided || !expected) return false;
-  const a = Buffer.from(String(provided), 'utf8');
-  const b = Buffer.from(String(expected), 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
 function sendJson(res, status, payload) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   res.writeHead(status, {
@@ -199,9 +169,41 @@ function readJsonBody(req) {
   });
 }
 
+function listenWithFallback(server, startPort, portSpan) {
+  const span = startPort === 0 ? 1 : Math.max(1, Number(portSpan) || DEFAULT_BRIDGE_PORT_SPAN);
+  let attempt = 0;
+
+  return new Promise((resolve, reject) => {
+    const tryNext = () => {
+      const candidate = startPort === 0 ? 0 : startPort + attempt;
+      if (startPort !== 0 && candidate > 65535) {
+        return reject(new Error(`No available loopback port in range ${startPort}..65535`));
+      }
+      const onError = (err) => {
+        if (err && err.code === 'EADDRINUSE' && attempt + 1 < span) {
+          attempt += 1;
+          tryNext();
+          return;
+        }
+        reject(err);
+      };
+      server.once('error', onError);
+      server.listen(candidate, '127.0.0.1', () => {
+        server.removeListener('error', onError);
+        const addr = server.address();
+        resolve({
+          host: '127.0.0.1',
+          port: addr && typeof addr === 'object' ? addr.port : candidate,
+        });
+      });
+    };
+    tryNext();
+  });
+}
+
 function createLocalBridgeServer(options = {}) {
-  const port = Number.isInteger(options.port) ? options.port : DEFAULT_BRIDGE_PORT;
-  const token = options.token || loadOrCreateBridgeToken();
+  const startPort = Number.isInteger(options.port) ? options.port : DEFAULT_BRIDGE_PORT;
+  const portSpan = Number.isInteger(options.portSpan) ? options.portSpan : DEFAULT_BRIDGE_PORT_SPAN;
   const cliPath = options.cliPath || path.join(__dirname, 'cli.js');
   const skillsHomeDir = options.skillsHomeDir;
   const relayOverride = options.relay;
@@ -221,28 +223,21 @@ function createLocalBridgeServer(options = {}) {
     }
     const pathname = parsedUrl.pathname;
 
-    if (method === 'GET' && pathname === '/health') {
-      const addr = server.address();
-      return sendJson(res, 200, {
-        ok: true,
-        service: 'chat-agent-local-bridge',
-        version: '1.0.0',
-        hostname: os.hostname(),
-        platform: `${process.platform}-${process.arch}`,
-        port: addr && typeof addr === 'object' ? addr.port : port,
-        pid: process.pid,
-        authRequired: true,
-      });
-    }
-
-    const authHeader = String(req.headers.authorization || '').trim();
-    const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
-    if (!constantTimeTokenEquals(bearer, token)) {
-      res.setHeader('WWW-Authenticate', 'Bearer realm="chat-agent-local-bridge"');
-      return sendJson(res, 401, { ok: false, error: 'Unauthorized: invalid or missing bridge token' });
-    }
-
     try {
+      if (method === 'GET' && pathname === '/health') {
+        const addr = server.address();
+        return sendJson(res, 200, {
+          ok: true,
+          service: 'chat-agent-local-bridge',
+          version: '1.1.0',
+          hostname: os.hostname(),
+          platform: `${process.platform}-${process.arch}`,
+          port: addr && typeof addr === 'object' ? addr.port : startPort,
+          pid: process.pid,
+          authRequired: false,
+        });
+      }
+
       if (method === 'GET' && pathname === '/projects') {
         return sendJson(res, 200, {
           ok: true,
@@ -401,20 +396,8 @@ function createLocalBridgeServer(options = {}) {
 
   return {
     server,
-    token,
     start() {
-      return new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(port, '127.0.0.1', () => {
-          server.removeListener('error', reject);
-          const addr = server.address();
-          resolve({
-            host: '127.0.0.1',
-            port: addr && typeof addr === 'object' ? addr.port : port,
-            token,
-          });
-        });
-      });
+      return listenWithFallback(server, startPort, portSpan);
     },
     close() {
       return new Promise((resolve) => server.close(() => resolve()));
@@ -431,13 +414,17 @@ function getLocalBridgeStatus() {
   return { running: true, state };
 }
 
-function spawnLocalBridgeDaemon({ cliPath, port = DEFAULT_BRIDGE_PORT, timeoutMs = 10000 }) {
+function spawnLocalBridgeDaemon({
+  cliPath,
+  port = DEFAULT_BRIDGE_PORT,
+  portSpan = DEFAULT_BRIDGE_PORT_SPAN,
+  timeoutMs = 10000,
+}) {
   const existing = getLocalBridgeStatus();
   if (existing.running) {
     return Promise.resolve({
       reused: true,
       ...existing.state,
-      token: loadOrCreateBridgeToken(),
     });
   }
 
@@ -451,6 +438,7 @@ function spawnLocalBridgeDaemon({ cliPath, port = DEFAULT_BRIDGE_PORT, timeoutMs
   const env = {
     ...process.env,
     CHAT_AGENT_BRIDGE_PORT: String(port),
+    CHAT_AGENT_BRIDGE_PORT_SPAN: String(portSpan),
     CHAT_AGENT_BRIDGE_LOG_FILE: logFile,
   };
 
@@ -529,11 +517,10 @@ async function stopLocalBridge() {
 
 module.exports = {
   DEFAULT_BRIDGE_PORT,
+  DEFAULT_BRIDGE_PORT_SPAN,
   createLocalBridgeServer,
   getBridgeStatePath,
-  getBridgeTokenPath,
   getLocalBridgeStatus,
-  loadOrCreateBridgeToken,
   recordSavedProject,
   removeBridgeState,
   spawnLocalBridgeDaemon,

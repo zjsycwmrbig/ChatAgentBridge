@@ -25,9 +25,9 @@ const { createHostOps } = require('./host-ops');
 const { collectAntigravitySkillsSummary } = require('./skills');
 const {
   DEFAULT_BRIDGE_PORT,
+  DEFAULT_BRIDGE_PORT_SPAN,
   createLocalBridgeServer,
   getLocalBridgeStatus,
-  loadOrCreateBridgeToken,
   removeBridgeState,
   spawnLocalBridgeDaemon,
   stopLocalBridge,
@@ -933,9 +933,8 @@ function printUsage() {
   chat-agent logs [tunnelId]        查看后台隧道日志路径与尾部日志
 
 可选本机桥接（供油猴脚本快捷开通道与 / 呼出反重力 Skills，默认关闭，仅监听 127.0.0.1）:
-  chat-agent bridge start [--port]  启动本机桥接守护进程（默认 17321）
+  chat-agent bridge start [--port]  启动本机桥接（默认 17321，端口冲突自动顺延，免 Token）
   chat-agent bridge status          查看桥接状态与 SSH 转发命令
-  chat-agent bridge token [--reset] 查看或重置油猴桥接鉴权 Token
   chat-agent bridge stop            关闭本机桥接守护进程
 
 中转节点:
@@ -1244,8 +1243,8 @@ function runLogsCommand(args) {
 function runInternalBridgeDaemon() {
   process.on('SIGHUP', () => {});
   const port = Number(process.env.CHAT_AGENT_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
+  const portSpan = Number(process.env.CHAT_AGENT_BRIDGE_PORT_SPAN) || DEFAULT_BRIDGE_PORT_SPAN;
   const logFile = process.env.CHAT_AGENT_BRIDGE_LOG_FILE || '';
-  const token = loadOrCreateBridgeToken();
 
   const sendIpc = (payload) => {
     if (typeof process.send === 'function' && process.connected) {
@@ -1258,7 +1257,7 @@ function runInternalBridgeDaemon() {
   let shuttingDown = false;
   const bridge = createLocalBridgeServer({
     port,
-    token,
+    portSpan,
     cliPath: __filename,
     onShutdown: () => {
       removeBridgeState(process.pid);
@@ -1288,7 +1287,7 @@ function runInternalBridgeDaemon() {
         logFile,
       };
       writeBridgeState(state);
-      sendIpc({ type: 'ready', data: { ...state, token } });
+      sendIpc({ type: 'ready', data: state });
     })
     .catch((err) => {
       sendIpc({ type: 'error', message: err.message });
@@ -1303,17 +1302,17 @@ async function runBridgeCommand(args) {
 
   if (action === 'start') {
     const port = args.port ? Number(args.port) : DEFAULT_BRIDGE_PORT;
+    const portSpan = args.span ? Number(args.span) : DEFAULT_BRIDGE_PORT_SPAN;
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       throw new Error(`无效端口: ${args.port}`);
     }
-    const info = await spawnLocalBridgeDaemon({ cliPath: __filename, port });
+    const info = await spawnLocalBridgeDaemon({ cliPath: __filename, port, portSpan });
     console.log(
       info.reused
         ? `[bridge] 本机桥接已在运行 (PID ${info.pid})`
-        : `[bridge] 本机桥接已启动 (PID ${info.pid}，仅监听 127.0.0.1)`
+        : `[bridge] 本机桥接已启动 (PID ${info.pid}，仅监听 127.0.0.1，免 Token)`
     );
     console.log(`  地址       : http://127.0.0.1:${info.port}`);
-    console.log(`  Token      : ${info.token}`);
     console.log(`  SSH 转发   : ssh -fNL ${info.port}:127.0.0.1:${info.port} ${userHost}`);
     return;
   }
@@ -1328,16 +1327,6 @@ async function runBridgeCommand(args) {
     return;
   }
 
-  if (action === 'token') {
-    const reset = args.reset === 'true';
-    const tok = loadOrCreateBridgeToken({ reset });
-    if (reset) {
-      console.error('[bridge] 已生成新 Token；如桥接正在运行，请执行 chat-agent bridge stop && chat-agent bridge start 使其生效。');
-    }
-    console.log(tok);
-    return;
-  }
-
   if (action === 'status') {
     const st = getLocalBridgeStatus();
     if (!st.running) {
@@ -1346,15 +1335,14 @@ async function runBridgeCommand(args) {
       return;
     }
     const { pid, port, startedAt, logFile } = st.state;
-    console.log(`[bridge] 运行中 · PID=${pid} · http://127.0.0.1:${port}`);
+    console.log(`[bridge] 运行中 · PID=${pid} · http://127.0.0.1:${port}（免 Token）`);
     console.log(`  启动时间   : ${startedAt}`);
     if (logFile) console.log(`  日志文件   : ${logFile}`);
-    console.log(`  查看 Token : chat-agent bridge token`);
     console.log(`  SSH 转发   : ssh -fNL ${port}:127.0.0.1:${port} ${userHost}`);
     return;
   }
 
-  throw new Error(`未知 bridge 子命令: ${action}（支持 start | stop | status | token）`);
+  throw new Error(`未知 bridge 子命令: ${action}（支持 start | stop | status）`);
 }
 
 function runInternalDaemon() {

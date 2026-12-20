@@ -915,9 +915,14 @@ async function run() {
       '---\nname: demo-bridge-skill\ndescription: Quick bridge skill\n---\n# Demo Bridge Skill\nHello!\n'
     );
     const fakeTunnels = [];
+    // Occupy a random loopback port first to test automatic port-collision fallback
+    const blocker = http.createServer((_req, res) => res.end('busy'));
+    await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+    const blockedPort = blocker.address().port;
+
     const bridge = createLocalBridgeServer({
-      port: 0,
-      token: 'cb_test_bridge_secret',
+      port: blockedPort,
+      portSpan: 10,
       relay: baseUrl,
       key: 'test-register-secret',
       skillsHomeDir: bridgeHome,
@@ -947,30 +952,29 @@ async function run() {
     });
     try {
       const bInfo = await bridge.start();
+      assert.ok(bInfo.port > blockedPort && bInfo.port < blockedPort + 10, 'bridge should roll over to next free port');
       const bUrl = `http://127.0.0.1:${bInfo.port}`;
-      const authHeaders = { Authorization: 'Bearer cb_test_bridge_secret' };
 
-      // Health is open, authenticated routes reject missing token
+      // Tokenless loopback access
       let bRes = await httpRequest(`${bUrl}/health`);
       assert.strictEqual(bRes.status, 200);
-      bRes = await httpRequest(`${bUrl}/skills`);
-      assert.strictEqual(bRes.status, 401);
+      assert.strictEqual(JSON.parse(bRes.body.toString()).authRequired, false);
 
-      // List & read Antigravity skill via bridge
-      bRes = await httpRequest(`${bUrl}/skills?cwd=${encodeURIComponent(bridgeWork)}`, { headers: authHeaders });
+      // List & read Antigravity skill via bridge without token
+      bRes = await httpRequest(`${bUrl}/skills?cwd=${encodeURIComponent(bridgeWork)}`);
       assert.strictEqual(bRes.status, 200);
       const skillsData = JSON.parse(bRes.body.toString());
       assert.strictEqual(skillsData.count, 1);
       assert.strictEqual(skillsData.skills[0].name, 'demo-bridge-skill');
 
-      bRes = await httpRequest(`${bUrl}/skills/demo-bridge-skill?cwd=${encodeURIComponent(bridgeWork)}`, { headers: authHeaders });
+      bRes = await httpRequest(`${bUrl}/skills/demo-bridge-skill?cwd=${encodeURIComponent(bridgeWork)}`);
       assert.strictEqual(bRes.status, 200);
       assert.ok(JSON.parse(bRes.body.toString()).skill.content.includes('Hello!'));
 
       // Start & stop quick tunnel via bridge
       bRes = await httpRequest(`${bUrl}/tunnels/start`, {
         method: 'POST',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cwd: bridgeWork, ttl: '30m' }),
       });
       assert.strictEqual(bRes.status, 200);
@@ -978,15 +982,16 @@ async function run() {
       assert.strictEqual(started.tunnel.tunnelId, 'deadbeef');
       assert.ok(started.tunnel.prompt.includes('skills=true'));
 
-      bRes = await httpRequest(`${bUrl}/tunnels`, { headers: authHeaders });
+      bRes = await httpRequest(`${bUrl}/tunnels`);
       assert.strictEqual(JSON.parse(bRes.body.toString()).count, 1);
 
-      bRes = await httpRequest(`${bUrl}/tunnels/deadbeef/stop`, { method: 'POST', headers: authHeaders });
+      bRes = await httpRequest(`${bUrl}/tunnels/deadbeef/stop`, { method: 'POST' });
       assert.strictEqual(bRes.status, 200);
       assert.strictEqual(fakeTunnels.length, 0);
-      console.log('[PASS] 24. Optional loopback-only local bridge server (auth, /skills, /tunnels)');
+      console.log('[PASS] 24. Optional loopback local bridge (tokenless, port-collision fallback, /skills, /tunnels)');
     } finally {
       await bridge.close();
+      await new Promise((resolve) => blocker.close(resolve));
       fs.rmSync(bridgeHome, { recursive: true, force: true });
       fs.rmSync(bridgeWork, { recursive: true, force: true });
     }
