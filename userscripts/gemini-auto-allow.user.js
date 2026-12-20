@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto-Allow & Spaces
 // @namespace    https://gemini.google.com/
-// @version      2.3.1
+// @version      2.3.2
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.3.1';
+  const VERSION = '2.3.2';
   const LOG_PREFIX = '[Gemini Helper]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -4764,7 +4764,7 @@
     host.id = ROOT_ID;
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const styleEl = document.createElement('style');
-    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--line); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--line); background: var(--surface); color: var(--fg);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--accent); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--line);\n  background: var(--surface); color: var(--fg); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--hover); }\n.bridge-btn.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--surface); border: 1px solid var(--line);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--accent);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--line);\n  background: var(--bg); color: var(--fg);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--hover); border-color: var(--line); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--surface); color: var(--muted); border: 1px solid var(--line);\n}\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
+    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--line); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--line); background: var(--surface); color: var(--fg);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--accent); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--line);\n  background: var(--surface); color: var(--fg); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--hover); }\n.bridge-btn.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--surface); border: 1px solid var(--line);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--accent);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--line);\n  background: var(--bg); color: var(--fg);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--hover); border-color: var(--line); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--surface); color: var(--muted); border: 1px solid var(--line);\n}\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
     shadow.appendChild(styleEl);
 
     const shell = el('div', 'shell');
@@ -5309,8 +5309,8 @@
 
     shell.appendChild(handleAnchor);
     shell.appendChild(drawer);
+    shell.appendChild(slashPopup);
     shadow.appendChild(shell);
-    shadow.appendChild(slashPopup);
     document.body.appendChild(host);
 
     ui = {
@@ -6438,6 +6438,7 @@
     }
     saveRaw(STORAGE_KEYS.bridgeConvBindings, bridgeState.convBindings, false);
     renderBridgePanel();
+    syncModelBridgePill();
   }
 
   function clearConvBinding(convKey) {
@@ -6526,7 +6527,44 @@
     return rawLoopbackRequest(found.port, method, apiPath, bodyObj, 15000);
   }
 
-  function findComposerEditor() {
+  function isEditableComposerEl(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (isElementInsideHelper(node) || isElementInsideSidenav(node)) return false;
+    if (node.tagName === 'TEXTAREA') return true;
+    if (node.isContentEditable) return true;
+    const ce = node.getAttribute && node.getAttribute('contenteditable');
+    return ce === '' || ce === 'true' || ce === 'plaintext-only';
+  }
+
+  function getDeepActiveElement() {
+    let cur = document.activeElement;
+    for (let i = 0; i < 6 && cur && cur.shadowRoot && cur.shadowRoot.activeElement; i += 1) {
+      cur = cur.shadowRoot.activeElement;
+    }
+    return cur || null;
+  }
+
+  function findComposerEditor(event = null) {
+    if (event && typeof event.composedPath === 'function') {
+      const path = event.composedPath();
+      for (const n of path) {
+        if (isEditableComposerEl(n)) {
+          if (typeof n.closest === 'function') {
+            const topEd = n.closest('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"], [contenteditable="true"]');
+            if (topEd && !isElementInsideHelper(topEd)) return topEd;
+          }
+          return n;
+        }
+      }
+    }
+    const deepActive = getDeepActiveElement();
+    if (isEditableComposerEl(deepActive)) {
+      if (typeof deepActive.closest === 'function') {
+        const topEd = deepActive.closest('.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"], [contenteditable="true"]');
+        if (topEd && !isElementInsideHelper(topEd)) return topEd;
+      }
+      return deepActive;
+    }
     const directSelectors = [
       'rich-textarea .ql-editor[contenteditable="true"]',
       '.ql-editor[contenteditable="true"]',
@@ -6544,13 +6582,21 @@
     return root.querySelector('[contenteditable="true"], textarea');
   }
 
+  function cleanTriggerText(str) {
+    return String(str || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[\r\n]+$/g, '');
+  }
+
   function getTextBeforeCaret(editor) {
     if (!editor) return '';
     if (editor.tagName === 'TEXTAREA') {
       const pos = typeof editor.selectionStart === 'number' ? editor.selectionStart : String(editor.value || '').length;
-      return String(editor.value || '').slice(0, pos);
+      return cleanTriggerText(String(editor.value || '').slice(0, pos));
     }
-    const sel = window.getSelection();
+    const rootNode = typeof editor.getRootNode === 'function' ? editor.getRootNode() : document;
+    const sel = (rootNode && typeof rootNode.getSelection === 'function' ? rootNode.getSelection() : null) || window.getSelection();
     if (sel && sel.rangeCount > 0) {
       const range = sel.getRangeAt(0);
       if (editor.contains(range.startContainer)) {
@@ -6558,11 +6604,12 @@
           const pre = document.createRange();
           pre.setStart(editor, 0);
           pre.setEnd(range.startContainer, range.startOffset);
-          return pre.toString();
+          const preText = cleanTriggerText(pre.toString());
+          if (preText) return preText;
         } catch {}
       }
     }
-    return String(editor.innerText || editor.textContent || '');
+    return cleanTriggerText(editor.innerText || editor.textContent || '');
   }
 
   function insertTextIntoComposer(text, { replaceTrigger = '' } = {}) {
@@ -6668,6 +6715,7 @@
       if (!silent) showToast(bridgeState.statusText);
     }
     renderBridgePanel();
+    syncModelBridgePill();
     if (bridgeState.popupOpen && bridgeState.popupEditor) {
       updateQuickPopupFromEditor(bridgeState.popupEditor);
     }
@@ -6956,8 +7004,8 @@
   function bindBridgeSlashListeners() {
     const onEditorActivity = (e) => {
       if (!bridgeState.enabled) return;
-      const editor = findComposerEditor();
-      if (editor && (e.target === editor || editor.contains(e.target) || document.activeElement === editor)) {
+      const editor = findComposerEditor(e);
+      if (editor) {
         updateQuickPopupFromEditor(editor);
       }
     };
@@ -7011,6 +7059,140 @@
     );
   }
 
+
+  // One-click reconnect & live status pill placed immediately to the LEFT of Gemini's model picker
+  const MODEL_PILL_ID = 'gemini-helper-bridge-model-pill';
+
+  function findModelSwitcherAnchor() {
+    const composer = findComposerRoot() || document;
+    const selectors = [
+      'bard-mode-switcher',
+      '[data-test-id="bard-mode-menu-button"]',
+      '[data-test-id*="mode-switcher"]',
+      '[data-test-id*="model-picker"]',
+      'model-picker',
+    ];
+    for (const sel of selectors) {
+      const node = composer.querySelector(sel) || document.querySelector(sel);
+      if (node && !isElementInsideHelper(node) && !isElementInsideSidenav(node)) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) return node;
+      }
+    }
+    // Fallback: match model selector button inside composer toolbar
+    if (composer && composer !== document) {
+      const btns = composer.querySelectorAll('button');
+      for (const b of btns) {
+        if (isElementInsideHelper(b)) continue;
+        const txt = normalizeText(b.textContent || '');
+        if (/^(Fast|Thinking|Pro|Flash|2\.5|3\.|快速|思考|高级|推理)/i.test(txt)) {
+          const rect = b.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) return b;
+        }
+      }
+    }
+    return null;
+  }
+
+  function removeModelBridgePill() {
+    const old = document.getElementById(MODEL_PILL_ID);
+    if (old) old.remove();
+  }
+
+  function syncModelBridgePill() {
+    if (!bridgeState.enabled) {
+      removeModelBridgePill();
+      return;
+    }
+    const anchor = findModelSwitcherAnchor();
+    if (!anchor || !anchor.parentElement) return;
+
+    let pill = document.getElementById(MODEL_PILL_ID);
+    if (!pill) {
+      pill = document.createElement('button');
+      pill.id = MODEL_PILL_ID;
+      pill.type = 'button';
+      pill.style.cssText =
+        'display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;margin-right:6px;' +
+        'border-radius:999px;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;' +
+        'font-family:inherit;transition:background .15s,border-color .15s,opacity .15s;vertical-align:middle;';
+      const dot = document.createElement('span');
+      dot.className = 'gh-bp-dot';
+      dot.style.cssText = 'width:7px;height:7px;border-radius:50%;flex-shrink:0;';
+      const label = document.createElement('span');
+      label.className = 'gh-bp-label';
+      label.style.cssText = 'max-width:160px;overflow:hidden;text-overflow:ellipsis;';
+      pill.appendChild(dot);
+      pill.appendChild(label);
+      pill.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.altKey || bridgeState.status !== 'ok') {
+          refreshBridgeData({ silent: false });
+          return;
+        }
+        const ck = getCurrentConvKey();
+        const bound = ck ? bridgeState.convBindings[ck] : null;
+        if (bound && bound.cwd) {
+          connectFolderAndInsert(bound, { preferReuse: true });
+        } else if (bridgeState.cwd) {
+          connectFolderAndInsert({ cwd: bridgeState.cwd }, { preferReuse: true });
+        } else {
+          setDrawerOpen(true);
+          setActiveTab('auto');
+          showToast('请先在右侧抽屉设置或用 # 选择项目目录');
+        }
+      });
+    }
+
+    if (pill.parentElement !== anchor.parentElement || pill.nextSibling !== anchor) {
+      anchor.parentElement.insertBefore(pill, anchor);
+    }
+
+    const dot = pill.querySelector('.gh-bp-dot');
+    const label = pill.querySelector('.gh-bp-label');
+    const dark = state.darkTheme;
+    const ck = getCurrentConvKey();
+    const bound = ck ? bridgeState.convBindings[ck] : null;
+
+    if (bridgeState.status === 'ok') {
+      const folder = bound && bound.cwd
+        ? (bound.cwd.split('/').filter(Boolean).pop() || bound.cwd)
+        : (bridgeState.cwd ? (bridgeState.cwd.split('/').filter(Boolean).pop() || bridgeState.cwd) : '');
+      dot.style.background = '#22c55e';
+      dot.style.boxShadow = '0 0 0 3px rgba(34,197,94,0.22)';
+      pill.style.background = dark ? 'rgba(34,197,94,0.14)' : 'rgba(34,197,94,0.10)';
+      pill.style.border = dark ? '1px solid rgba(34,197,94,0.42)' : '1px solid rgba(22,163,74,0.38)';
+      pill.style.color = dark ? '#86efac' : '#15803d';
+      if (bound && bound.cwd) {
+        label.textContent = `#${folder} · 续连`;
+        pill.title = `已连通 127.0.0.1:${bridgeState.activePort}｜点击一键续连 ${bound.cwd} 并填入输入框（Alt+点击重新扫描）`;
+      } else if (folder) {
+        label.textContent = `#${folder}`;
+        pill.title = `已连通 127.0.0.1:${bridgeState.activePort}｜点击开启或复用 ${bridgeState.cwd} 通道（Alt+点击重新扫描）`;
+      } else {
+        label.textContent = `Bridge :${bridgeState.activePort}`;
+        pill.title = `已连通 127.0.0.1:${bridgeState.activePort}（${bridgeState.skills.length} skills）｜点击选择项目目录`;
+      }
+    } else if (bridgeState.status === 'err') {
+      dot.style.background = '#ef4444';
+      dot.style.boxShadow = 'none';
+      pill.style.background = dark ? 'rgba(239,68,68,0.13)' : 'rgba(239,68,68,0.08)';
+      pill.style.border = dark ? '1px solid rgba(239,68,68,0.40)' : '1px solid rgba(220,38,38,0.35)';
+      pill.style.color = dark ? '#fca5a5' : '#b91c1c';
+      label.textContent = bound && bound.cwd ? `#${bound.cwd.split('/').filter(Boolean).pop()} · 离线` : 'Bridge 离线';
+      pill.title = `${bridgeState.statusText}｜点击重新扫描端口 ${bridgeState.startPort}..${bridgeState.startPort + bridgeState.portSpan - 1}`;
+    } else {
+      dot.style.background = '#f59e0b';
+      dot.style.boxShadow = 'none';
+      pill.style.background = dark ? 'rgba(245,158,11,0.13)' : 'rgba(245,158,11,0.09)';
+      pill.style.border = dark ? '1px solid rgba(245,158,11,0.38)' : '1px solid rgba(217,119,6,0.35)';
+      pill.style.color = dark ? '#fcd34d' : '#b45309';
+      label.textContent = 'Bridge 连接中…';
+      pill.title = `正在扫描 127.0.0.1:${bridgeState.startPort}..${bridgeState.startPort + bridgeState.portSpan - 1}`;
+    }
+  }
+
   function toggleBridgeEnabled() {
     bridgeState.enabled = !bridgeState.enabled;
     saveRaw(STORAGE_KEYS.bridgeEnabled, bridgeState.enabled, false);
@@ -7020,6 +7202,7 @@
       refreshBridgeData({ silent: true });
     }
     renderBridgePanel();
+    syncModelBridgePill();
     showToast(bridgeState.enabled ? '已启用本机桥接（免 Token 自动端口扫描，支持 # 与 /）' : '已关闭本机桥接');
   }
 
@@ -7249,7 +7432,8 @@
     restoreLastReloadNotice();
     bindNewChatClickListener();
     bindBridgeSlashListeners();
-    if (bridgeState.enabled) refreshBridgeData({ silent: true });
+    window.setInterval(() => { if (bridgeState.enabled) syncModelBridgePill(); }, 1200);
+    if (bridgeState.enabled) { syncModelBridgePill(); refreshBridgeData({ silent: true }); }
     ensureCurrentConversationTracked();
     syncSidebarConversations();
     refreshSidebarStatuses();
