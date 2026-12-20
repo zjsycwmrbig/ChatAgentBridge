@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.5.1
+// @version      2.5.2
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.5.1';
+  const VERSION = '2.5.2';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -4766,7 +4766,7 @@
     host.id = ROOT_ID;
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const styleEl = document.createElement('style');
-    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.bc-dock {\n  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);\n  width: min(740px, 92vw); z-index: 2147483645; pointer-events: auto;\n  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;\n  border-radius: 16px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n}\n.bc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 22px; flex: 1; }\n.bc-chip {\n  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;\n  font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  background: var(--card); border: 1px solid var(--border); color: var(--text);\n}\n.bc-chip.kind-folder { background: var(--on-soft); border-color: rgba(52,211,153,0.45); color: var(--on); }\n.bc-chip.kind-skill { background: var(--active-bg); border-color: rgba(138,180,248,0.45); color: var(--primary); }\n.bc-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 12px; padding: 0 2px; opacity: 0.75; }\n.bc-chip-x:hover { opacity: 1; }\n.bc-tabs { display: inline-flex; gap: 3px; background: var(--card); padding: 2px; border-radius: 8px; border: 1px solid var(--border); }\n.bc-tab {\n  border: none; background: transparent; color: var(--muted); font-size: 11px;\n  padding: 3px 8px; border-radius: 6px; cursor: pointer;\n}\n.bc-tab[data-active="true"] { background: var(--active-bg); color: var(--primary); font-weight: 600; }\n.bc-textarea {\n  width: 100%; min-height: 76px; max-height: 240px; resize: vertical; box-sizing: border-box;\n  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.55; outline: none;\n}\n.bc-textarea:focus { border-color: var(--primary); }\n.bc-preview {\n  min-height: 76px; max-height: 240px; overflow-y: auto; padding: 8px 12px;\n  border-radius: 10px; border: 1px solid var(--border); background: var(--card);\n  font-size: 13px; line-height: 1.6;\n}\n.bc-preview h1, .bc-preview h2, .bc-preview h3 { margin: 6px 0 4px; font-size: 14px; }\n.bc-preview p { margin: 4px 0; }\n.bc-preview pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }\n.bc-preview code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 1px 4px; border-radius: 4px; background: var(--bg); }\n.bc-preview blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--primary); color: var(--muted); }\n.bc-preview ul { margin: 4px 0; padding-left: 18px; }\n.bc-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-hint { font-size: 11px; color: var(--muted); }\n.bc-actions { display: flex; align-items: center; gap: 6px; }\n\n\n.bridge-chip-wrap {\n  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;\n}\n.bridge-chip-wrap > * {\n  flex: 0 1 auto !important; max-width: 100%; overflow: hidden;\n  text-overflow: ellipsis; white-space: nowrap;\n}\n.bc-fab-wrap {\n  position: fixed; z-index: 2147483644; pointer-events: auto;\n  display: inline-flex; flex-direction: column; align-items: flex-end; gap: 6px;\n}\n.bc-fab {\n  display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 11px;\n  border-radius: 999px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text); font-size: 12px; font-weight: 500;\n  cursor: pointer; box-shadow: var(--shadow-sm); backdrop-filter: blur(12px);\n  transition: transform .15s, border-color .15s, background .15s;\n}\n.bc-fab:hover { transform: translateY(-1px); border-color: var(--primary); }\n.bc-fab-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }\n.bc-fab-dot[data-state="online"] { background: var(--on); box-shadow: 0 0 0 3px var(--on-soft); }\n.bc-fab-dot[data-state="offline"] { background: var(--danger); }\n.bc-fab-dot[data-state="idle"] { background: var(--primary); }\n.bc-fab-pop {\n  width: min(320px, 86vw); padding: 10px; border-radius: 12px;\n  border: 1px solid var(--border-strong); background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(16px);\n  display: flex; flex-direction: column; gap: 7px;\n}\n.bc-fab-pop-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px;\n  font-size: 11px; color: var(--muted); padding-bottom: 4px; border-bottom: 1px solid var(--border);\n}\n.bc-fab-list { display: flex; flex-direction: column; gap: 5px; max-height: 200px; overflow-y: auto; }\n.bc-fab-row {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 8px; background: var(--card); border: 1px solid var(--border);\n  font-size: 11.5px;\n}\n.bc-fab-row-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }\n.bc-fab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
+    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.bc-dock {\n  position: fixed; left: 50%; bottom: 140px; transform: translate(-50%, 10px) scale(0.985);\n  width: min(740px, 92vw); max-height: 60vh; overflow-y: auto; z-index: 2147483645;\n  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;\n  border-radius: 16px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n  opacity: 0; pointer-events: none; visibility: hidden;\n  transition: opacity .22s var(--ease), transform .24s var(--ease), visibility .22s;\n}\n.bc-dock[data-open="true"] {\n  opacity: 1; pointer-events: auto; visibility: visible;\n  transform: translate(-50%, 0) scale(1);\n}\n.bc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 22px; flex: 1; }\n.bc-chip {\n  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;\n  font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  background: var(--card); border: 1px solid var(--border); color: var(--text);\n}\n.bc-chip.kind-folder { background: var(--on-soft); border-color: rgba(52,211,153,0.45); color: var(--on); }\n.bc-chip.kind-skill { background: var(--active-bg); border-color: rgba(138,180,248,0.45); color: var(--primary); }\n.bc-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 12px; padding: 0 2px; opacity: 0.75; }\n.bc-chip-x:hover { opacity: 1; }\n.bc-tabs { display: inline-flex; gap: 3px; background: var(--card); padding: 2px; border-radius: 8px; border: 1px solid var(--border); }\n.bc-tab {\n  border: none; background: transparent; color: var(--muted); font-size: 11px;\n  padding: 3px 8px; border-radius: 6px; cursor: pointer;\n}\n.bc-tab[data-active="true"] { background: var(--active-bg); color: var(--primary); font-weight: 600; }\n.bc-textarea {\n  width: 100%; min-height: 76px; max-height: 240px; resize: vertical; box-sizing: border-box;\n  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.55; outline: none;\n}\n.bc-textarea:focus { border-color: var(--primary); }\n.bc-preview {\n  min-height: 76px; max-height: 240px; overflow-y: auto; padding: 8px 12px;\n  border-radius: 10px; border: 1px solid var(--border); background: var(--card);\n  font-size: 13px; line-height: 1.6;\n}\n.bc-preview h1, .bc-preview h2, .bc-preview h3 { margin: 6px 0 4px; font-size: 14px; }\n.bc-preview p { margin: 4px 0; }\n.bc-preview pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }\n.bc-preview code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 1px 4px; border-radius: 4px; background: var(--bg); }\n.bc-preview blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--primary); color: var(--muted); }\n.bc-preview ul { margin: 4px 0; padding-left: 18px; }\n.bc-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-hint { font-size: 11px; color: var(--muted); }\n.bc-actions { display: flex; align-items: center; gap: 6px; }\n\n\n.bridge-chip-wrap {\n  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;\n}\n.bridge-chip-wrap > * {\n  flex: 0 1 auto !important; max-width: 100%; overflow: hidden;\n  text-overflow: ellipsis; white-space: nowrap;\n}\n.bc-fab-wrap {\n  position: fixed; z-index: 2147483644; pointer-events: auto;\n  display: inline-flex; flex-direction: column; align-items: flex-end; gap: 8px;\n}\n.bc-fab {\n  display: inline-flex; flex-direction: column; align-items: center; justify-content: center;\n  gap: 5px; width: 28px; min-height: 74px; padding: 8px 0;\n  border-radius: 999px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text); font-size: 11px; font-weight: 600;\n  cursor: pointer; box-shadow: var(--shadow-sm); backdrop-filter: blur(14px);\n  transition: transform .22s var(--ease), border-color .2s, box-shadow .2s, width .22s var(--ease);\n}\n.bc-fab:hover {\n  transform: translateY(-2px) scale(1.04); border-color: var(--primary);\n  box-shadow: 0 10px 28px rgba(0,0,0,0.42), 0 0 0 1px var(--primary);\n}\n.bc-fab-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--muted); transition: background .2s, box-shadow .2s; }\n.bc-fab-dot[data-state="online"] { background: var(--on); box-shadow: 0 0 0 3px var(--on-soft); animation: bcFabPulse 2s ease-in-out infinite; }\n.bc-fab-dot[data-state="offline"] { background: var(--danger); }\n.bc-fab-dot[data-state="idle"] { background: var(--primary); }\n@keyframes bcFabPulse { 0%,100% { box-shadow: 0 0 0 2px var(--on-soft); } 50% { box-shadow: 0 0 0 5px rgba(52,211,153,0.06); } }\n.bc-fab-bar-label { font-size: 10px; line-height: 1.1; writing-mode: vertical-rl; text-orientation: upright; letter-spacing: 1px; color: var(--muted); }\n.bc-fab-pop {\n  width: min(320px, 86vw); padding: 10px; border-radius: 12px;\n  border: 1px solid var(--border-strong); background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(16px);\n  display: flex; flex-direction: column; gap: 7px;\n  opacity: 0; transform: translateY(10px) scale(0.95); transform-origin: bottom right;\n  pointer-events: none; visibility: hidden;\n  transition: opacity .22s var(--ease), transform .24s var(--ease), visibility .22s;\n}\n.bc-fab-pop[data-open="true"] {\n  opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; visibility: visible;\n}\n.bc-fab-pop-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px;\n  font-size: 11px; color: var(--muted); padding-bottom: 4px; border-bottom: 1px solid var(--border);\n}\n.bc-fab-list { display: flex; flex-direction: column; gap: 5px; max-height: 200px; overflow-y: auto; }\n.bc-fab-row {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 8px; background: var(--card); border: 1px solid var(--border);\n  font-size: 11.5px;\n}\n.bc-fab-row-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }\n.bc-fab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
     shadow.appendChild(styleEl);
 
     const shell = el('div', 'shell');
@@ -5306,7 +5306,7 @@
     shell.appendChild(handleAnchor);
     shell.appendChild(drawer);
     const bcDock = el('div', 'bc-dock');
-    bcDock.hidden = true;
+    bcDock.setAttribute('data-open', 'false');
     const bcTop = el('div', 'bc-top');
     const bcChips = el('div', 'bc-chips');
     const bcTabs = el('div', 'bc-tabs');
@@ -5371,7 +5371,7 @@
     });
 
     const bcFabPop = el('div', 'bc-fab-pop');
-    bcFabPop.hidden = true;
+    bcFabPop.setAttribute('data-open', 'false');
     const bcFabPopHead = el('div', 'bc-fab-pop-head');
     bcFabPopHead.appendChild(el('span', '', '本对话隧道状态'));
     const bcFabPopShortcut = el('span', '', bridgeState.bcShortcut);
@@ -5392,7 +5392,7 @@
     const bcFab = el('button', 'bc-fab');
     bcFab.type = 'button';
     const bcFabDot = el('span', 'bc-fab-dot');
-    const bcFabLabel = el('span', '', '✦');
+    const bcFabLabel = el('span', 'bc-fab-bar-label', '✦');
     bcFab.appendChild(bcFabDot);
     bcFab.appendChild(bcFabLabel);
     bcFab.addEventListener('click', (ev) => {
@@ -6716,9 +6716,20 @@
     return rawLoopbackRequest(found.port, method, apiPath, bodyObj, 15000);
   }
 
+  function isInsideOurShadow(node) {
+    if (!node) return false;
+    try {
+      if (ui && ui.shadow && typeof node.getRootNode === 'function' && node.getRootNode() === ui.shadow) {
+        return true;
+      }
+      if (ui && ui.host && (node === ui.host || ui.host.contains(node))) return true;
+    } catch {}
+    return false;
+  }
+
   function isEditableComposerEl(node) {
     if (!node || node.nodeType !== 1) return false;
-    if (isElementInsideHelper(node) || isElementInsideSidenav(node)) return false;
+    if (isInsideOurShadow(node) || isElementInsideHelper(node) || isElementInsideSidenav(node)) return false;
     if (node.tagName === 'TEXTAREA') return true;
     if (node.isContentEditable) return true;
     const ce = node.getAttribute && node.getAttribute('contenteditable');
@@ -6771,6 +6782,31 @@
     return root.querySelector('[contenteditable="true"], textarea');
   }
 
+  function findOfficialComposerEditor() {
+    const selectors = [
+      'rich-textarea .ql-editor[contenteditable="true"]',
+      '.ql-editor[contenteditable="true"]',
+      'rich-textarea [role="textbox"][contenteditable="true"]',
+      '[role="textbox"][contenteditable="true"]',
+      'input-area-v2 [contenteditable="true"]',
+      'input-area-v2 textarea',
+      'textarea[aria-label]',
+    ];
+    for (const sel of selectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const n of nodes) {
+        if (!isInsideOurShadow(n) && !isElementInsideHelper(n) && !isElementInsideSidenav(n)) {
+          const r = n.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) return n;
+        }
+      }
+    }
+    const root = findComposerRoot();
+    if (!root) return null;
+    const cand = root.querySelector('[contenteditable="true"], textarea');
+    return cand && !isInsideOurShadow(cand) ? cand : null;
+  }
+
   function cleanTriggerText(str) {
     return String(str || '')
       .replace(/[\u200B-\u200D\uFEFF]/g, '')
@@ -6801,10 +6837,13 @@
     return cleanTriggerText(editor.innerText || editor.textContent || '');
   }
 
-  function insertTextIntoComposer(text, { replaceTrigger = '' } = {}) {
-    const editor = bridgeState.popupEditor || findComposerEditor();
+  function insertTextIntoComposer(text, { replaceTrigger = '', targetOfficial = false } = {}) {
+    const editor = targetOfficial
+      ? findOfficialComposerEditor()
+      : (bridgeState.popupEditor || findOfficialComposerEditor());
     if (!editor) {
-      showToast('未找到 Gemini 输入框');
+      bLog('WARN', 'insert', 'official Gemini composer editor not found');
+      showToast('未找到 Gemini 官方输入框');
       return false;
     }
     editor.focus();
@@ -6864,13 +6903,37 @@
         sel.removeAllRanges();
         sel.addRange(endRange);
       }
-      if (typeof document.execCommand === 'function' && document.execCommand('insertText', false, text)) {
+      const beforeLen = String(editor.textContent || '').length;
+      if (typeof document.execCommand === 'function') {
+        document.execCommand('insertText', false, text);
+      }
+      const afterLen = String(editor.textContent || '').length;
+      if (afterLen !== beforeLen || !text) {
         editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        bLog('INFO', 'insert', `execCommand ok (${text.length} chars) -> ${editor.tagName}.${(editor.className || '').slice(0, 20)}`);
         return true;
       }
+    } catch (err) {
+      bLog('WARN', 'insert', `execCommand failed: ${err && err.message ? err.message : err}`);
+    }
+    // Reliable Quill/contenteditable DOM fallback (Trusted Types safe)
+    const existingText = String(editor.textContent || '').trim();
+    if (!existingText) {
+      editor.textContent = '';
+    }
+    for (const line of String(text || '').split(/\r?\n/)) {
+      const pEl = document.createElement('p');
+      if (line) pEl.textContent = line;
+      else pEl.appendChild(document.createElement('br'));
+      editor.appendChild(pEl);
+    }
+    editor.classList.remove('ql-blank');
+    try {
+      editor.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
     } catch {}
-    editor.textContent = editor.textContent ? `${editor.textContent}\n${text}` : text;
     editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    editor.dispatchEvent(new Event('change', { bubbles: true }));
+    bLog('INFO', 'insert', `DOM fallback inserted (${text.length} chars) -> ${editor.tagName}`);
     return true;
   }
 
@@ -6958,7 +7021,7 @@
         showToast('未能获取通道提示词');
         return;
       }
-      insertTextIntoComposer(promptToInsert, { replaceTrigger });
+      insertTextIntoComposer(promptToInsert, { replaceTrigger, targetOfficial: !replaceTrigger });
       bridgeState.cwd = cwd;
       saveRaw(STORAGE_KEYS.bridgeCwd, cwd, false);
       const convKey = getCurrentConvKey();
@@ -7610,7 +7673,7 @@
     ui.bcFab.title = `点击打开强化输入框（${bridgeState.bcShortcut}）· 悬停查看本对话隧道状态`;
 
     // Render hover popover with all tunnels bound to this conversation
-    ui.bcFabPop.hidden = !bridgeState.bcFabHover;
+    ui.bcFabPop.setAttribute('data-open', String(Boolean(bridgeState.bcFabHover)));
     if (!bridgeState.bcFabHover) return;
 
     ui.bcFabPopShortcut.textContent = bridgeState.bcShortcut;
@@ -7683,10 +7746,32 @@
     }
   }
 
+  function positionBetterComposer() {
+    if (!ui || !ui.bcDock) return;
+    const composer = findComposerRoot() || findOfficialComposerEditor();
+    const rect = composer ? composer.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.top > 80) {
+      const bottomPx = Math.max(96, window.innerHeight - rect.top + 12);
+      const centerX = rect.left + rect.width / 2;
+      const widthPx = Math.min(Math.max(420, rect.width), window.innerWidth - 32);
+      const maxH = Math.max(180, rect.top - 28);
+      ui.bcDock.style.bottom = `${bottomPx}px`;
+      ui.bcDock.style.left = `${centerX}px`;
+      ui.bcDock.style.width = `${widthPx}px`;
+      ui.bcDock.style.maxHeight = `${maxH}px`;
+    } else {
+      ui.bcDock.style.bottom = '156px';
+      ui.bcDock.style.left = '50%';
+      ui.bcDock.style.width = 'min(740px, 92vw)';
+      ui.bcDock.style.maxHeight = '58vh';
+    }
+  }
+
   function renderBetterComposer() {
     if (!ui || !ui.bcDock) return;
     const show = bridgeState.enabled && bridgeState.betterComposerEnabled && bridgeState.bcOpen;
-    ui.bcDock.hidden = !show;
+    if (show) positionBetterComposer();
+    ui.bcDock.setAttribute('data-open', String(Boolean(show)));
     if (!show) return;
 
     ui.bcChips.textContent = '';
@@ -7785,7 +7870,7 @@
     }
 
     bridgeState.popupEditor = null;
-    if (insertTextIntoComposer(finalText, { replaceTrigger: '' })) {
+    if (insertTextIntoComposer(finalText, { replaceTrigger: '', targetOfficial: true })) {
       ui.bcTextarea.value = '';
       bridgeState.bcOpen = false;
       renderBetterComposer();
@@ -8030,7 +8115,7 @@
     restoreLastReloadNotice();
     bindNewChatClickListener();
     bindBridgeSlashListeners();
-    window.setInterval(() => { if (bridgeState.enabled) { syncModelBridgePill(); syncFloatingComposerFab(); } }, 1200);
+    window.setInterval(() => { if (bridgeState.enabled) { syncModelBridgePill(); syncFloatingComposerFab(); if (bridgeState.bcOpen) positionBetterComposer(); } }, 900);
     if (bridgeState.enabled) { syncModelBridgePill(); refreshBridgeData({ silent: true }); }
     ensureCurrentConversationTracked();
     syncSidebarConversations();
