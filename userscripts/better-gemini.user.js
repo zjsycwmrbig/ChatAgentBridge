@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Gemini Auto-Allow & Spaces
+// @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.3.2
+// @version      2.4.0
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -20,8 +20,8 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.3.2';
-  const LOG_PREFIX = '[Gemini Helper]';
+  const VERSION = '2.4.0';
+  const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -4764,7 +4764,7 @@
     host.id = ROOT_ID;
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const styleEl = document.createElement('style');
-    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--line); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--line); background: var(--surface); color: var(--fg);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--accent); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--line);\n  background: var(--surface); color: var(--fg); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--hover); }\n.bridge-btn.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--surface); border: 1px solid var(--line);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--accent);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--line);\n  background: var(--bg); color: var(--fg);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--hover); border-color: var(--line); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--surface); color: var(--muted); border: 1px solid var(--line);\n}\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
+    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
     shadow.appendChild(styleEl);
 
     const shell = el('div', 'shell');
@@ -5157,15 +5157,7 @@
     portRow.appendChild(spanField);
 
     const cwdField = el('div', 'bridge-field');
-    cwdField.appendChild(el('span', 'bridge-label', '目标项目目录（cwd）'));
-    const bridgeCwdInput = el('input', 'bridge-input');
-    bridgeCwdInput.type = 'text';
-    bridgeCwdInput.placeholder = '/Users/xiyu/code/ChatAgentBridge';
-    bridgeCwdInput.addEventListener('change', () => {
-      bridgeState.cwd = bridgeCwdInput.value.trim();
-      saveRaw(STORAGE_KEYS.bridgeCwd, bridgeState.cwd, false);
-    });
-    cwdField.appendChild(bridgeCwdInput);
+    cwdField.appendChild(el('span', 'bridge-label', '最近文件夹（或在输入框敲 # 直接选择 / 输入 #/路径）'));
     const bridgeProjRow = el('div', 'bridge-row');
     bridgeProjRow.style.flexWrap = 'wrap';
     cwdField.appendChild(bridgeProjRow);
@@ -5202,7 +5194,33 @@
     bridgeBody.appendChild(portRow);
     bridgeBody.appendChild(cwdField);
     bridgeBody.appendChild(startRow);
+    const bridgeLogRow = el('div', 'bridge-row');
+    const bridgeLogToggleBtn = el('button', 'bridge-btn', '查看排查日志');
+    bridgeLogToggleBtn.type = 'button';
+    const bridgeLogCopyBtn = el('button', 'bridge-btn', '复制日志');
+    bridgeLogCopyBtn.type = 'button';
+    const bridgeLogBox = el('div', 'bridge-log-box');
+    bridgeLogBox.hidden = true;
+    bridgeLogToggleBtn.addEventListener('click', () => {
+      bridgeLogBox.hidden = !bridgeLogBox.hidden;
+      bridgeLogToggleBtn.textContent = bridgeLogBox.hidden ? '查看排查日志' : '收起排查日志';
+      if (!bridgeLogBox.hidden) {
+        bridgeLogBox.textContent = bridgeLogs.length ? bridgeLogs.slice(-40).join('\n') : '（暂无日志，请先点扫描/刷新或在输入框敲 # /）';
+        bridgeLogBox.scrollTop = bridgeLogBox.scrollHeight;
+      }
+    });
+    bridgeLogCopyBtn.addEventListener('click', () => {
+      const txt = bridgeLogs.join('\n') || '(empty)';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => showToast('已复制排查日志')).catch(() => showToast('复制失败'));
+      }
+    });
+    bridgeLogRow.appendChild(bridgeLogToggleBtn);
+    bridgeLogRow.appendChild(bridgeLogCopyBtn);
+
     bridgeBody.appendChild(bridgeTunnelList);
+    bridgeBody.appendChild(bridgeLogRow);
+    bridgeBody.appendChild(bridgeLogBox);
     bridgeBody.appendChild(bridgeHint);
 
     grpBridge.appendChild(swBridge.row);
@@ -5369,10 +5387,10 @@
       bridgeProfileSelect,
       bridgePortInput,
       bridgeSpanInput,
-      bridgeCwdInput,
       bridgeProjRow,
       bridgeTtlSelect,
       bridgeTunnelList,
+      bridgeLogBox,
       slashPopup,
       slashHeadTitle,
       slashHeadHint,
@@ -6381,6 +6399,20 @@
   // - `#` quick menu in Gemini composer: local/SSH folders + persistent per-conv binding
   // - `/` quick menu in Gemini composer: Antigravity Skills + /tunnel
   // =========================================================================
+  const bridgeLogs = [];
+  function bLog(level, tag, msg) {
+    const ts = new Date().toTimeString().slice(0, 8);
+    const entry = `${ts} [${level}] [${tag}] ${msg}`;
+    bridgeLogs.push(entry);
+    if (bridgeLogs.length > 200) bridgeLogs.shift();
+    if (level === 'ERR') console.error(LOG_PREFIX, entry);
+    else if (state.debug || level === 'WARN') console.log(LOG_PREFIX, entry);
+    if (ui && ui.bridgeLogBox && !ui.bridgeLogBox.hidden) {
+      ui.bridgeLogBox.textContent = bridgeLogs.slice(-40).join('\n');
+      ui.bridgeLogBox.scrollTop = ui.bridgeLogBox.scrollHeight;
+    }
+  }
+
   const bridgeState = {
     enabled: Boolean(loadRaw(STORAGE_KEYS.bridgeEnabled, false)),
     startPort: Number(loadRaw(STORAGE_KEYS.bridgeStartPort, 17321)) || 17321,
@@ -6619,7 +6651,7 @@
       return false;
     }
     editor.focus();
-    const triggerRe = replaceTrigger === '#' ? /(^|\s)(#[^\s]*)$/ : /(^|\s)(\/[^\s]*)$/;
+    const triggerRe = replaceTrigger === '#' ? /(^|\s)([#＃][^\s]*)$/ : /(^|\s)([\/／][^\s]*)$/;
 
     if (editor.tagName === 'TEXTAREA') {
       const val = String(editor.value || '');
@@ -6708,10 +6740,12 @@
       bridgeState.skillsFetchedAt = Date.now();
       bridgeState.status = 'ok';
       bridgeState.statusText = `已连接 :${found.port} · ${bridgeState.hostname || 'localhost'} · ${bridgeState.skills.length} skills`;
+      bLog('INFO', 'bridge', `connected 127.0.0.1:${found.port} host=${bridgeState.hostname} tunnels=${bridgeState.tunnels.length} skills=${bridgeState.skills.length} projects=${bridgeState.projects.length}`);
       if (!silent) showToast(`已连接 127.0.0.1:${found.port}（${bridgeState.skills.length} 个反重力技能）`);
     } catch (err) {
       bridgeState.status = 'err';
       bridgeState.statusText = err && err.message ? err.message : '连接失败';
+      bLog('WARN', 'bridge', bridgeState.statusText);
       if (!silent) showToast(bridgeState.statusText);
     }
     renderBridgePanel();
@@ -6809,13 +6843,19 @@
       ui.slashHeadHint.textContent = 'Enter 引用 read_skill · Shift+Enter 内联正文';
     }
     const editor = bridgeState.popupEditor || findComposerEditor();
-    if (editor) {
-      const rect = editor.getBoundingClientRect();
+    const rect = editor ? editor.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.top > 40) {
       const left = Math.max(12, Math.min(rect.left, window.innerWidth - 456));
       const bottom = Math.max(12, window.innerHeight - rect.top + 8);
       ui.slashPopup.style.left = `${left}px`;
       ui.slashPopup.style.bottom = `${bottom}px`;
+      ui.slashPopup.style.transform = '';
+    } else {
+      ui.slashPopup.style.left = '50%';
+      ui.slashPopup.style.bottom = '112px';
+      ui.slashPopup.style.transform = 'translateX(-50%)';
     }
+    bLog('INFO', 'popup', `open trigger=${bridgeState.popupTrigger} items=${bridgeState.popupItems.length}`);
     ui.slashList.textContent = '';
     bridgeState.popupItems.forEach((item, idx) => {
       const row = el('div', 'slash-item');
@@ -6952,12 +6992,13 @@
       return;
     }
     const beforeCaret = getTextBeforeCaret(editor);
-    const mHash = /(?:^|\s)#([^\s]*)$/.exec(beforeCaret);
-    const mSlash = !mHash ? /(?:^|\s)\/([^\s]*)$/.exec(beforeCaret) : null;
+    const mHash = /(?:^|\s)[#＃]([^\s]*)$/.exec(beforeCaret);
+    const mSlash = !mHash ? /(?:^|\s)[\/／]([^\s]*)$/.exec(beforeCaret) : null;
     if (!mHash && !mSlash) {
-      closeQuickPopup();
+      if (bridgeState.popupOpen) closeQuickPopup();
       return;
     }
+    bLog('INFO', 'trigger', `matched ${mHash ? '#' : '/'} query="${mHash ? mHash[1] : mSlash[1]}" textTail="${beforeCaret.slice(-24)}"`);
 
     if (Date.now() - bridgeState.skillsFetchedAt > 60000) {
       refreshBridgeData({ silent: true });
@@ -7009,8 +7050,9 @@
         updateQuickPopupFromEditor(editor);
       }
     };
-    document.addEventListener('input', onEditorActivity, true);
-    document.addEventListener(
+    window.addEventListener('input', onEditorActivity, true);
+    window.addEventListener('compositionend', onEditorActivity, true);
+    window.addEventListener(
       'keyup',
       (e) => {
         if (!bridgeState.enabled) return;
@@ -7216,7 +7258,6 @@
     ui.bridgeStatusText.textContent = bridgeState.statusText;
     if (document.activeElement !== ui.bridgePortInput) ui.bridgePortInput.value = String(bridgeState.startPort);
     if (document.activeElement !== ui.bridgeSpanInput) ui.bridgeSpanInput.value = String(bridgeState.portSpan);
-    if (document.activeElement !== ui.bridgeCwdInput) ui.bridgeCwdInput.value = bridgeState.cwd;
     ui.bridgeTtlSelect.value = bridgeState.ttl;
 
     // Per-conversation persisted # quick-reconnect card inside drawer (no stray top-left overlay!)
@@ -7261,7 +7302,6 @@
       chip.addEventListener('click', () => {
         bridgeState.cwd = dir;
         saveRaw(STORAGE_KEYS.bridgeCwd, dir, false);
-        ui.bridgeCwdInput.value = dir;
         refreshBridgeData({ silent: true });
       });
       ui.bridgeProjRow.appendChild(chip);

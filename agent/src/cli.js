@@ -27,6 +27,7 @@ const {
   DEFAULT_BRIDGE_PORT,
   DEFAULT_BRIDGE_PORT_SPAN,
   createLocalBridgeServer,
+  getBridgeLogPath,
   getLocalBridgeStatus,
   removeBridgeState,
   spawnLocalBridgeDaemon,
@@ -935,6 +936,7 @@ function printUsage() {
 可选本机桥接（供油猴脚本快捷开通道与 / 呼出反重力 Skills，默认关闭，仅监听 127.0.0.1）:
   chat-agent bridge start [--port]  启动本机桥接（默认 17321，端口冲突自动顺延，免 Token）
   chat-agent bridge status          查看桥接状态与 SSH 转发命令
+  chat-agent bridge logs            查看本机桥接最近日志
   chat-agent bridge stop            关闭本机桥接守护进程
 
 中转节点:
@@ -1342,7 +1344,25 @@ async function runBridgeCommand(args) {
     return;
   }
 
-  throw new Error(`未知 bridge 子命令: ${action}（支持 start | stop | status）`);
+  if (action === 'logs') {
+    const logFile = getBridgeLogPath();
+    console.log(`桥接日志文件: ${logFile}`);
+    if (!fs.existsSync(logFile)) {
+      console.log('（暂无桥接日志，请先运行 chat-agent bridge start）');
+      return;
+    }
+    const lines = fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean);
+    const tail = lines.slice(-60);
+    if (tail.length === 0) {
+      console.log('（日志为空）');
+      return;
+    }
+    console.log('');
+    console.log(tail.join('\n'));
+    return;
+  }
+
+  throw new Error(`未知 bridge 子命令: ${action}（支持 start | stop | status | logs）`);
 }
 
 function runInternalDaemon() {

@@ -42,6 +42,10 @@ function getBridgeStatePath() {
   return path.join(getBridgeDir(), 'bridge.json');
 }
 
+function getBridgeLogPath() {
+  return path.join(getBridgeDir(), 'bridge.log');
+}
+
 function getProjectsPath() {
   return path.join(getBridgeDir(), 'projects.json');
 }
@@ -181,6 +185,7 @@ function listenWithFallback(server, startPort, portSpan) {
       }
       const onError = (err) => {
         if (err && err.code === 'EADDRINUSE' && attempt + 1 < span) {
+          bridgeLog('WARN', `Port 127.0.0.1:${candidate} busy, trying ${candidate + 1}`);
           attempt += 1;
           tryNext();
           return;
@@ -201,6 +206,12 @@ function listenWithFallback(server, startPort, portSpan) {
   });
 }
 
+function bridgeLog(level, msg) {
+  const line = `[${new Date().toISOString()}] [bridge:${level}] ${msg}`;
+  if (level === 'ERROR') console.error(line);
+  else console.log(line);
+}
+
 function createLocalBridgeServer(options = {}) {
   const startPort = Number.isInteger(options.port) ? options.port : DEFAULT_BRIDGE_PORT;
   const portSpan = Number.isInteger(options.portSpan) ? options.portSpan : DEFAULT_BRIDGE_PORT_SPAN;
@@ -214,7 +225,13 @@ function createLocalBridgeServer(options = {}) {
   const resolveTunnelFn = options.resolveTunnelFn || resolveTunnelRecord;
 
   const server = http.createServer(async (req, res) => {
+    const reqStart = Date.now();
     const method = (req.method || 'GET').toUpperCase();
+    res.on('finish', () => {
+      if (!options.silent) {
+        bridgeLog('INFO', `${method} ${req.url} -> ${res.statusCode} (${Date.now() - reqStart}ms)`);
+      }
+    });
     let parsedUrl;
     try {
       parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
@@ -390,6 +407,7 @@ function createLocalBridgeServer(options = {}) {
       return sendJson(res, 404, { ok: false, error: `Not found: ${method} ${pathname}` });
     } catch (err) {
       const status = Number.isInteger(err.status) ? err.status : 400;
+      if (!options.silent) bridgeLog('ERROR', `${method} ${pathname} failed: ${err.message || err}`);
       return sendJson(res, status, { ok: false, error: err.message || 'Internal error' });
     }
   });
@@ -429,7 +447,7 @@ function spawnLocalBridgeDaemon({
   }
 
   const dir = getBridgeDir();
-  const logFile = path.join(dir, 'bridge.log');
+  const logFile = getBridgeLogPath();
   const logFd = fs.openSync(logFile, 'a', 0o600);
   try {
     fs.chmodSync(logFile, 0o600);
@@ -519,6 +537,7 @@ module.exports = {
   DEFAULT_BRIDGE_PORT,
   DEFAULT_BRIDGE_PORT_SPAN,
   createLocalBridgeServer,
+  getBridgeLogPath,
   getBridgeStatePath,
   getLocalBridgeStatus,
   recordSavedProject,

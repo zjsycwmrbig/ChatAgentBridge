@@ -922,6 +922,7 @@ async function run() {
 
     const bridge = createLocalBridgeServer({
       port: blockedPort,
+      silent: true,
       portSpan: 10,
       relay: baseUrl,
       key: 'test-register-secret',
