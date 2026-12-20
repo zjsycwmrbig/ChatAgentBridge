@@ -4,7 +4,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const {
   getConfigPath,
   getConfiguredKey,
@@ -106,12 +106,102 @@ function recordSavedProject(dirPath) {
   fs.renameSync(tmp, projPath);
 }
 
+function discoverLocalProjectDirs(homeDir = os.homedir()) {
+  const roots = ['code', 'projects', 'workspace', 'Desktop'].map((d) => path.join(homeDir, d));
+  const out = [];
+  for (const r of roots) {
+    let entries;
+    try {
+      entries = fs.readdirSync(r, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(r, entry.name);
+      try {
+        if (fs.statSync(full).isDirectory()) out.push(full);
+      } catch {}
+      if (out.length >= 30) return out;
+    }
+  }
+  return out;
+}
+
+function discoverSshHosts(sshConfigPath = path.join(os.homedir(), '.ssh', 'config')) {
+  if (!fs.existsSync(sshConfigPath)) return [];
+  let raw = '';
+  try {
+    raw = fs.readFileSync(sshConfigPath, 'utf8');
+  } catch {
+    return [];
+  }
+  const hosts = [];
+  let current = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const m = /^(\S+)\s+(.+)$/.exec(line);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    const val = m[2].trim();
+    if (key === 'host') {
+      current = val
+        .split(/\s+/)
+        .filter((h) => h && !/[*?!]/.test(h))
+        .map((alias) => {
+          const item = { alias, hostName: '', user: '', port: '' };
+          hosts.push(item);
+          return item;
+        });
+    } else if (current.length > 0) {
+      for (const item of current) {
+        if (key === 'hostname' && !item.hostName) item.hostName = val;
+        else if (key === 'user' && !item.user) item.user = val;
+        else if (key === 'port' && !item.port) item.port = val;
+      }
+    }
+  }
+  const seen = new Set();
+  return hosts.filter((h) => {
+    const k = h.alias.toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+function listRemoteSshDirs(alias) {
+  return new Promise((resolve, reject) => {
+    if (!/^[a-zA-Z0-9._-]+$/.test(String(alias || ''))) {
+      return reject(Object.assign(new Error('Invalid SSH host alias'), { status: 400 }));
+    }
+    const remoteCmd = 'for r in "$HOME/code" "$HOME/projects" "$HOME/workspace" "$HOME"; do [ -d "$r" ] && ls -1d "$r"/*/ 2>/dev/null; done | head -n 25';
+    execFile(
+      'ssh',
+      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4', alias, remoteCmd],
+      { timeout: 6000, maxBuffer: 64 * 1024 },
+      (err, stdout) => {
+        if (err) {
+          return reject(Object.assign(new Error(`SSH ${alias} 不可达或需认证`), { status: 502 }));
+        }
+        const dirs = String(stdout || '')
+          .split(/\r?\n/)
+          .map((s) => s.trim().replace(/\/+$/, ''))
+          .filter(Boolean);
+        resolve([...new Set(dirs)]);
+      }
+    );
+  });
+}
+
 function listKnownProjects() {
   const active = listActiveTunnels().map((t) => t.cwd).filter(Boolean);
   const saved = loadSavedProjects();
   const seen = new Set();
   const out = [];
-  for (const raw of [...active, ...saved]) {
+  const localScanned = discoverLocalProjectDirs();
+  for (const raw of [...active, ...saved, ...localScanned]) {
     const resolved = path.resolve(raw);
     if (seen.has(resolved)) continue;
     try {
@@ -253,6 +343,23 @@ function createLocalBridgeServer(options = {}) {
           pid: process.pid,
           authRequired: false,
         });
+      }
+
+      if (method === 'GET' && pathname === '/ssh-hosts') {
+        const hosts = discoverSshHosts(options.sshConfigPath);
+        return sendJson(res, 200, {
+          ok: true,
+          hostname: os.hostname(),
+          count: hosts.length,
+          hosts,
+        });
+      }
+
+      const sshDirsMatch = /^\/ssh-hosts\/([^/]+)\/dirs$/.exec(pathname);
+      if (method === 'GET' && sshDirsMatch) {
+        const alias = decodeURIComponent(sshDirsMatch[1]);
+        const dirs = await listRemoteSshDirs(alias);
+        return sendJson(res, 200, { ok: true, alias, dirs });
       }
 
       if (method === 'GET' && pathname === '/projects') {

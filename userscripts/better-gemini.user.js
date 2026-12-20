@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.4.0
+// @version      2.5.0
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.4.0';
+  const VERSION = '2.5.0';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -134,6 +134,7 @@
     bridgeTtl: 'gemini_helper_bridge_ttl',
     bridgeProfiles: 'gemini_helper_bridge_profiles',
     bridgeConvBindings: 'gemini_helper_bridge_conv_bindings',
+    betterComposerEnabled: 'gemini_helper_better_composer_enabled',
     enabled: 'gemini_auto_allow_enabled',
     allowUnsafe: 'gemini_auto_allow_unsafe',
     keepAliveRender: 'gemini_auto_allow_keep_alive_render',
@@ -4764,7 +4765,7 @@
     host.id = ROOT_ID;
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const styleEl = document.createElement('style');
-    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
+    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.bc-dock {\n  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);\n  width: min(740px, 92vw); z-index: 2147483645; pointer-events: auto;\n  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;\n  border-radius: 16px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n}\n.bc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 22px; flex: 1; }\n.bc-chip {\n  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;\n  font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  background: var(--card); border: 1px solid var(--border); color: var(--text);\n}\n.bc-chip.kind-folder { background: var(--on-soft); border-color: rgba(52,211,153,0.45); color: var(--on); }\n.bc-chip.kind-skill { background: var(--active-bg); border-color: rgba(138,180,248,0.45); color: var(--primary); }\n.bc-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 12px; padding: 0 2px; opacity: 0.75; }\n.bc-chip-x:hover { opacity: 1; }\n.bc-tabs { display: inline-flex; gap: 3px; background: var(--card); padding: 2px; border-radius: 8px; border: 1px solid var(--border); }\n.bc-tab {\n  border: none; background: transparent; color: var(--muted); font-size: 11px;\n  padding: 3px 8px; border-radius: 6px; cursor: pointer;\n}\n.bc-tab[data-active="true"] { background: var(--active-bg); color: var(--primary); font-weight: 600; }\n.bc-textarea {\n  width: 100%; min-height: 76px; max-height: 240px; resize: vertical; box-sizing: border-box;\n  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.55; outline: none;\n}\n.bc-textarea:focus { border-color: var(--primary); }\n.bc-preview {\n  min-height: 76px; max-height: 240px; overflow-y: auto; padding: 8px 12px;\n  border-radius: 10px; border: 1px solid var(--border); background: var(--card);\n  font-size: 13px; line-height: 1.6;\n}\n.bc-preview h1, .bc-preview h2, .bc-preview h3 { margin: 6px 0 4px; font-size: 14px; }\n.bc-preview p { margin: 4px 0; }\n.bc-preview pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }\n.bc-preview code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 1px 4px; border-radius: 4px; background: var(--bg); }\n.bc-preview blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--primary); color: var(--muted); }\n.bc-preview ul { margin: 4px 0; padding-left: 18px; }\n.bc-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-hint { font-size: 11px; color: var(--muted); }\n.bc-actions { display: flex; align-items: center; gap: 6px; }\n\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
     shadow.appendChild(styleEl);
 
     const shell = el('div', 'shell');
@@ -5091,42 +5092,11 @@
 
     const bridgeConvSlot = el('div', '');
 
-    const bridgeProfileRow = el('div', 'bridge-row');
-    const bridgeProfileSelect = el('select', 'bridge-select');
-    bridgeProfileSelect.addEventListener('change', () => {
-      const idx = Number(bridgeProfileSelect.value);
-      const pf = bridgeState.profiles[idx];
-      if (!pf) return;
-      bridgeState.startPort = Number(pf.startPort) || 17321;
-      bridgeState.portSpan = Number(pf.portSpan) || 15;
-      bridgeState.activePort = 0;
-      if (pf.cwd) bridgeState.cwd = pf.cwd;
-      saveRaw(STORAGE_KEYS.bridgeStartPort, bridgeState.startPort, false);
-      saveRaw(STORAGE_KEYS.bridgePortSpan, bridgeState.portSpan, false);
-      saveRaw(STORAGE_KEYS.bridgeCwd, bridgeState.cwd, false);
-      renderBridgePanel();
-      refreshBridgeData({ silent: false });
-    });
-    const bridgeSaveProfileBtn = el('button', 'bridge-btn', '存节点');
-    bridgeSaveProfileBtn.type = 'button';
-    bridgeSaveProfileBtn.style.flex = '0 0 auto';
-    bridgeSaveProfileBtn.addEventListener('click', () => {
-      const name = window.prompt('输入 SSH 节点名称（如 Mac mini / moss）：', bridgeState.hostname || 'Mac mini');
-      if (!name || !name.trim()) return;
-      const next = bridgeState.profiles.filter((p) => p.name !== name.trim());
-      next.unshift({
-        name: name.trim(),
-        startPort: bridgeState.startPort,
-        portSpan: bridgeState.portSpan,
-        cwd: bridgeState.cwd,
-      });
-      bridgeState.profiles = next.slice(0, 10);
-      saveRaw(STORAGE_KEYS.bridgeProfiles, bridgeState.profiles, false);
-      renderBridgePanel();
-      showToast(`已保存节点 ${name.trim()}`);
-    });
-    bridgeProfileRow.appendChild(bridgeProfileSelect);
-    bridgeProfileRow.appendChild(bridgeSaveProfileBtn);
+    const swBetterComposer = createSwitchRow(
+      '强化输入框（实验 · Alt+E）',
+      '独立输入框支持 # 项目/SSH 徽章、/ Skill 徽章与 Markdown 预览，一键同步到官方框',
+      toggleBetterComposerEnabled
+    );
 
     const portRow = el('div', 'bridge-row');
     const portField = el('div', 'bridge-field');
@@ -5162,24 +5132,8 @@
     bridgeProjRow.style.flexWrap = 'wrap';
     cwdField.appendChild(bridgeProjRow);
 
-    const startRow = el('div', 'bridge-row');
-    const bridgeTtlSelect = el('select', 'bridge-select');
-    bridgeTtlSelect.style.flex = '0 0 88px';
-    for (const [val, label] of [['30m', '30m'], ['2h', '2h'], ['6h', '6h'], ['none', '无限制']]) {
-      const opt = document.createElement('option');
-      opt.value = val;
-      opt.textContent = label;
-      bridgeTtlSelect.appendChild(opt);
-    }
-    bridgeTtlSelect.addEventListener('change', () => {
-      bridgeState.ttl = bridgeTtlSelect.value;
-      saveRaw(STORAGE_KEYS.bridgeTtl, bridgeState.ttl, false);
-    });
-    const bridgeStartBtn = el('button', 'bridge-btn primary', '开启通道并填入输入框');
-    bridgeStartBtn.type = 'button';
-    bridgeStartBtn.addEventListener('click', () => connectFolderAndInsert({ cwd: bridgeState.cwd }, { preferReuse: false }));
-    startRow.appendChild(bridgeTtlSelect);
-    startRow.appendChild(bridgeStartBtn);
+    const bridgeSshRow = el('div', 'bridge-row');
+    bridgeSshRow.style.flexWrap = 'wrap';
 
     const bridgeTunnelList = el('div', 'bridge-tunnels');
     const bridgeHint = el(
@@ -5190,10 +5144,10 @@
 
     bridgeBody.appendChild(bridgeStatusRow);
     bridgeBody.appendChild(bridgeConvSlot);
-    bridgeBody.appendChild(bridgeProfileRow);
+    bridgeBody.appendChild(swBetterComposer.row);
     bridgeBody.appendChild(portRow);
     bridgeBody.appendChild(cwdField);
-    bridgeBody.appendChild(startRow);
+    bridgeBody.appendChild(bridgeSshRow);
     const bridgeLogRow = el('div', 'bridge-row');
     const bridgeLogToggleBtn = el('button', 'bridge-btn', '查看排查日志');
     bridgeLogToggleBtn.type = 'button';
@@ -5327,6 +5281,57 @@
 
     shell.appendChild(handleAnchor);
     shell.appendChild(drawer);
+    const bcDock = el('div', 'bc-dock');
+    bcDock.hidden = true;
+    const bcTop = el('div', 'bc-top');
+    const bcChips = el('div', 'bc-chips');
+    const bcTabs = el('div', 'bc-tabs');
+    const bcTabEdit = el('button', 'bc-tab', '编辑');
+    bcTabEdit.type = 'button';
+    bcTabEdit.addEventListener('click', () => { bridgeState.bcTab = 'edit'; renderBetterComposer(); });
+    const bcTabPreview = el('button', 'bc-tab', 'MD 预览');
+    bcTabPreview.type = 'button';
+    bcTabPreview.addEventListener('click', () => { bridgeState.bcTab = 'preview'; renderBetterComposer(); });
+    bcTabs.appendChild(bcTabEdit);
+    bcTabs.appendChild(bcTabPreview);
+    bcTop.appendChild(bcChips);
+    bcTop.appendChild(bcTabs);
+
+    const bcTextarea = el('textarea', 'bc-textarea');
+    bcTextarea.placeholder = '在此输入任务… 敲 # 选本机目录或 SSH 主机，敲 / 挂载反重力 Skill（⌘/Ctrl+Enter 同步填入官方框）';
+    bcTextarea.addEventListener('input', () => updateQuickPopupFromEditor(bcTextarea));
+    bcTextarea.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        syncBetterComposerToOfficial();
+      } else if (e.key === 'Escape' && !bridgeState.popupOpen) {
+        e.preventDefault();
+        bridgeState.bcOpen = false;
+        renderBetterComposer();
+      }
+    });
+    const bcPreview = el('div', 'bc-preview');
+    bcPreview.hidden = true;
+
+    const bcFoot = el('div', 'bc-foot');
+    bcFoot.appendChild(el('span', 'bc-hint', '# 本机/SSH 文件夹 · / 反重力 Skills · ⌘/Ctrl+Enter 同步'));
+    const bcActions = el('div', 'bc-actions');
+    const bcCloseBtn = el('button', 'bridge-btn', '收起');
+    bcCloseBtn.type = 'button';
+    bcCloseBtn.addEventListener('click', () => { bridgeState.bcOpen = false; renderBetterComposer(); });
+    const bcSyncBtn = el('button', 'bridge-btn primary', '同步填入官方输入框');
+    bcSyncBtn.type = 'button';
+    bcSyncBtn.addEventListener('click', syncBetterComposerToOfficial);
+    bcActions.appendChild(bcCloseBtn);
+    bcActions.appendChild(bcSyncBtn);
+    bcFoot.appendChild(bcActions);
+
+    bcDock.appendChild(bcTop);
+    bcDock.appendChild(bcTextarea);
+    bcDock.appendChild(bcPreview);
+    bcDock.appendChild(bcFoot);
+
+    shell.appendChild(bcDock);
     shell.appendChild(slashPopup);
     shadow.appendChild(shell);
     document.body.appendChild(host);
@@ -5384,11 +5389,17 @@
       bridgeDot,
       bridgeStatusText,
       bridgeConvSlot,
-      bridgeProfileSelect,
+      swBetterComposer,
+      bridgeSshRow,
+      bcDock,
+      bcChips,
+      bcTabEdit,
+      bcTabPreview,
+      bcTextarea,
+      bcPreview,
       bridgePortInput,
       bridgeSpanInput,
       bridgeProjRow,
-      bridgeTtlSelect,
       bridgeTunnelList,
       bridgeLogBox,
       slashPopup,
@@ -6433,7 +6444,13 @@
     hostname: '',
     tunnels: [],
     projects: [],
+    sshHosts: [],
     skills: [],
+    betterComposerEnabled: Boolean(loadRaw(STORAGE_KEYS.betterComposerEnabled, false)),
+    bcOpen: false,
+    bcTab: 'edit',
+    bcSelectedFolder: null,
+    bcSelectedSkills: [],
     skillsFetchedAt: 0,
     popupOpen: false,
     popupTrigger: '/',
@@ -6729,17 +6746,19 @@
       saveRaw(STORAGE_KEYS.bridgeActivePort, found.port, false);
       bridgeState.hostname = (found.health && found.health.hostname) || '';
       const cwdQ = bridgeState.cwd ? `?cwd=${encodeURIComponent(bridgeState.cwd)}` : '';
-      const [tunnelsRes, skillsRes, projRes] = await Promise.all([
+      const [tunnelsRes, skillsRes, projRes, sshRes] = await Promise.all([
         rawLoopbackRequest(found.port, 'GET', '/tunnels'),
         rawLoopbackRequest(found.port, 'GET', `/skills${cwdQ}`),
         rawLoopbackRequest(found.port, 'GET', '/projects').catch(() => ({ projects: [] })),
+        rawLoopbackRequest(found.port, 'GET', '/ssh-hosts').catch(() => ({ hosts: [] })),
       ]);
       bridgeState.tunnels = Array.isArray(tunnelsRes.tunnels) ? tunnelsRes.tunnels : [];
       bridgeState.skills = Array.isArray(skillsRes.skills) ? skillsRes.skills : [];
       bridgeState.projects = Array.isArray(projRes.projects) ? projRes.projects : [];
+      bridgeState.sshHosts = Array.isArray(sshRes.hosts) ? sshRes.hosts : [];
       bridgeState.skillsFetchedAt = Date.now();
       bridgeState.status = 'ok';
-      bridgeState.statusText = `已连接 :${found.port} · ${bridgeState.hostname || 'localhost'} · ${bridgeState.skills.length} skills`;
+      bridgeState.statusText = `已连接 :${found.port} · ${bridgeState.skills.length} skills · ${bridgeState.projects.length} 目录 · ${bridgeState.sshHosts.length} SSH`;
       bLog('INFO', 'bridge', `connected 127.0.0.1:${found.port} host=${bridgeState.hostname} tunnels=${bridgeState.tunnels.length} skills=${bridgeState.skills.length} projects=${bridgeState.projects.length}`);
       if (!silent) showToast(`已连接 127.0.0.1:${found.port}（${bridgeState.skills.length} 个反重力技能）`);
     } catch (err) {
@@ -6876,6 +6895,7 @@
 
   async function applyQuickPopupItem(item, { shiftKey = false } = {}) {
     const trigger = bridgeState.popupTrigger;
+    const isBc = Boolean(ui && ui.bcTextarea && bridgeState.popupEditor === ui.bcTextarea);
     closeQuickPopup();
     if (!item) return;
 
@@ -6885,12 +6905,58 @@
     }
 
     if (trigger === '#') {
+      if (item.sshAlias) {
+        showToast(`正在扫描 SSH 主机 ${item.sshAlias} 目录…`);
+        try {
+          const res = await bridgeRequest('GET', `/ssh-hosts/${encodeURIComponent(item.sshAlias)}/dirs`);
+          const dirs = Array.isArray(res.dirs) ? res.dirs : [];
+          if (dirs.length === 0) {
+            showToast(`SSH ${item.sshAlias} 未返回常用目录`);
+            return;
+          }
+          bridgeState.popupTrigger = '#';
+          bridgeState.popupItems = dirs.map((d) => ({
+            name: d.split('/').filter(Boolean).pop() || d,
+            scope: `SSH · ${item.sshAlias}`,
+            description: d,
+            cwd: d,
+            hostName: item.sshAlias,
+            isRemoteSsh: true,
+          }));
+          bridgeState.popupIndex = 0;
+          bridgeState.popupOpen = true;
+          renderQuickPopup();
+        } catch (err) {
+          showToast(err && err.message ? err.message : `SSH ${item.sshAlias} 扫描失败`);
+        }
+        return;
+      }
+      if (isBc) {
+        insertTextIntoComposer('', { replaceTrigger: '#' });
+        bridgeState.bcSelectedFolder = { cwd: item.cwd, hostName: item.hostName || bridgeState.hostname || '本机', isRemoteSsh: Boolean(item.isRemoteSsh) };
+        renderBetterComposer();
+        showToast(`已选中项目 #${item.name}`);
+        return;
+      }
+      if (item.isRemoteSsh) {
+        insertTextIntoComposer(`请在 SSH 主机 ${item.hostName} 的目录 \`${item.cwd}\` 中处理以下任务：`, { replaceTrigger: '#' });
+        return;
+      }
       await connectFolderAndInsert(item, { replaceTrigger: '#', preferReuse: !shiftKey });
       return;
     }
 
     if (item.builtin === 'tunnel') {
       await connectFolderAndInsert({ cwd: bridgeState.cwd }, { replaceTrigger: '/', preferReuse: !shiftKey });
+      return;
+    }
+    if (isBc && !shiftKey) {
+      insertTextIntoComposer('', { replaceTrigger: '/' });
+      if (!bridgeState.bcSelectedSkills.includes(item.name)) {
+        bridgeState.bcSelectedSkills.push(item.name);
+      }
+      renderBetterComposer();
+      showToast(`已挂载技能 /${item.name}`);
       return;
     }
     if (shiftKey) {
@@ -6949,10 +7015,15 @@
     for (const dir of bridgeState.projects) {
       pushFolder(dir, curHost, bridgeState.startPort, bridgeState.portSpan, bridgeState.activePort, '最近');
     }
-    for (const pf of bridgeState.profiles) {
-      if (pf && pf.cwd) {
-        pushFolder(pf.cwd, pf.name || 'SSH', pf.startPort, pf.portSpan, 0, 'SSH');
-      }
+    for (const h of bridgeState.sshHosts) {
+      if (!h || !h.alias) continue;
+      list.push({
+        name: h.alias,
+        scope: 'SSH 主机',
+        description: `${h.user ? `${h.user}@` : ''}${h.hostName || h.alias}${h.port ? `:${h.port}` : ''}（自动扫描自 ~/.ssh/config）`,
+        sshAlias: h.alias,
+        hostName: h.alias,
+      });
     }
     if (query && (query.startsWith('/') || query.startsWith('~/'))) {
       pushFolder(query, curHost, bridgeState.startPort, bridgeState.portSpan, bridgeState.activePort, '直接路径');
@@ -7063,6 +7134,28 @@
       },
       true
     );
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.altKey && (e.key === 'e' || e.key === 'E')) {
+          if (bridgeState.enabled && bridgeState.betterComposerEnabled) {
+            e.preventDefault();
+            toggleBetterComposerOpen();
+          }
+          return;
+        }
+        if (!bridgeState.enabled) return;
+        if (e.key === '#' || e.key === '/' || e.key === '＃' || e.key === '／') {
+          window.setTimeout(() => {
+            const ed = findComposerEditor(e);
+            const txt = ed ? getTextBeforeCaret(ed) : '';
+            bLog('INFO', 'keydown', `key=${e.key} editor=${ed ? ed.tagName + '.' + (ed.className || '').slice(0, 20) : 'NULL'} tail="${txt.slice(-16)}"`);
+            if (ed) updateQuickPopupFromEditor(ed);
+          }, 30);
+        }
+      },
+      true
+    );
     document.addEventListener(
       'keydown',
       (e) => {
@@ -7144,6 +7237,8 @@
   function syncModelBridgePill() {
     if (!bridgeState.enabled) {
       removeModelBridgePill();
+      const oldBc = document.getElementById('gemini-helper-bc-trigger');
+      if (oldBc) oldBc.remove();
       return;
     }
     const anchor = findModelSwitcherAnchor();
@@ -7190,6 +7285,23 @@
     if (pill.parentElement !== anchor.parentElement || pill.nextSibling !== anchor) {
       anchor.parentElement.insertBefore(pill, anchor);
     }
+    let bcBtn = document.getElementById('gemini-helper-bc-trigger');
+    if (bridgeState.betterComposerEnabled) {
+      if (!bcBtn) {
+        bcBtn = document.createElement('button');
+        bcBtn.id = 'gemini-helper-bc-trigger';
+        bcBtn.type = 'button';
+        bcBtn.textContent = '✦ 强化框';
+        bcBtn.title = '打开 Better Composer 强化输入框（Alt+E）：支持 # 选项目/SSH、/ 挂 Skill 与 Markdown 预览';
+        bcBtn.style.cssText = 'display:inline-flex;align-items:center;height:32px;padding:0 10px;margin-right:6px;border-radius:999px;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;border:1px solid rgba(138,180,248,0.42);background:rgba(138,180,248,0.12);color:#8ab4f8;';
+        bcBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); toggleBetterComposerOpen(); });
+      }
+      if (bcBtn.parentElement !== anchor.parentElement || bcBtn.nextSibling !== pill) {
+        anchor.parentElement.insertBefore(bcBtn, pill);
+      }
+    } else if (bcBtn) {
+      bcBtn.remove();
+    }
 
     const dot = pill.querySelector('.gh-bp-dot');
     const label = pill.querySelector('.gh-bp-label');
@@ -7235,6 +7347,229 @@
     }
   }
 
+
+  function renderSafeMarkdown(container, mdText) {
+    container.textContent = '';
+    const lines = String(mdText || '').split(/\r?\n/);
+    let inCode = false;
+    let codeBuf = [];
+    let ul = null;
+
+    const flushUl = () => {
+      if (ul) {
+        container.appendChild(ul);
+        ul = null;
+      }
+    };
+
+    const appendInline = (parent, text) => {
+      const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+      let last = 0;
+      let m;
+      while ((m = tokenRe.exec(text)) !== null) {
+        if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+        const tok = m[0];
+        if (tok.startsWith('`')) {
+          const codeEl = document.createElement('code');
+          codeEl.textContent = tok.slice(1, -1);
+          parent.appendChild(codeEl);
+        } else {
+          const strongEl = document.createElement('strong');
+          strongEl.textContent = tok.slice(2, -2);
+          parent.appendChild(strongEl);
+        }
+        last = tokenRe.lastIndex;
+      }
+      if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+    };
+
+    for (const line of lines) {
+      if (line.trim().startsWith('```')) {
+        flushUl();
+        if (!inCode) {
+          inCode = true;
+          codeBuf = [];
+        } else {
+          const pre = document.createElement('pre');
+          pre.textContent = codeBuf.join('\n');
+          container.appendChild(pre);
+          inCode = false;
+          codeBuf = [];
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(line);
+        continue;
+      }
+      const hMatch = /^(#{1,3})\s+(.+)$/.exec(line);
+      if (hMatch) {
+        flushUl();
+        const h = document.createElement(`h${hMatch[1].length}`);
+        appendInline(h, hMatch[2]);
+        container.appendChild(h);
+        continue;
+      }
+      if (line.startsWith('> ')) {
+        flushUl();
+        const bq = document.createElement('blockquote');
+        appendInline(bq, line.slice(2));
+        container.appendChild(bq);
+        continue;
+      }
+      const liMatch = /^[-*]\s+(.+)$/.exec(line);
+      if (liMatch) {
+        if (!ul) ul = document.createElement('ul');
+        const li = document.createElement('li');
+        appendInline(li, liMatch[1]);
+        ul.appendChild(li);
+        continue;
+      }
+      flushUl();
+      if (!line.trim()) continue;
+      const pEl = document.createElement('p');
+      appendInline(pEl, line);
+      container.appendChild(pEl);
+    }
+    flushUl();
+    if (inCode && codeBuf.length) {
+      const pre = document.createElement('pre');
+      pre.textContent = codeBuf.join('\n');
+      container.appendChild(pre);
+    }
+  }
+
+  function toggleBetterComposerEnabled() {
+    bridgeState.betterComposerEnabled = !bridgeState.betterComposerEnabled;
+    saveRaw(STORAGE_KEYS.betterComposerEnabled, bridgeState.betterComposerEnabled, false);
+    if (!bridgeState.betterComposerEnabled) {
+      bridgeState.bcOpen = false;
+    } else {
+      bridgeState.bcOpen = true;
+    }
+    renderBridgePanel();
+    renderBetterComposer();
+    syncModelBridgePill();
+  }
+
+  function toggleBetterComposerOpen() {
+    bridgeState.bcOpen = !bridgeState.bcOpen;
+    renderBetterComposer();
+    if (bridgeState.bcOpen && ui && ui.bcTextarea) {
+      ui.bcTextarea.focus();
+    }
+  }
+
+  function renderBetterComposer() {
+    if (!ui || !ui.bcDock) return;
+    const show = bridgeState.enabled && bridgeState.betterComposerEnabled && bridgeState.bcOpen;
+    ui.bcDock.hidden = !show;
+    if (!show) return;
+
+    ui.bcChips.textContent = '';
+    if (bridgeState.bcSelectedFolder) {
+      const f = bridgeState.bcSelectedFolder;
+      const base = f.cwd.split('/').filter(Boolean).pop() || f.cwd;
+      const chip = el('span', 'bc-chip kind-folder', `📁 #${base} (${f.hostName})`);
+      chip.title = f.cwd;
+      const x = el('button', 'bc-chip-x', '×');
+      x.type = 'button';
+      x.addEventListener('click', () => {
+        bridgeState.bcSelectedFolder = null;
+        renderBetterComposer();
+      });
+      chip.appendChild(x);
+      ui.bcChips.appendChild(chip);
+    }
+    for (const sk of bridgeState.bcSelectedSkills) {
+      const chip = el('span', 'bc-chip kind-skill', `⚡ /${sk}`);
+      const x = el('button', 'bc-chip-x', '×');
+      x.type = 'button';
+      x.addEventListener('click', () => {
+        bridgeState.bcSelectedSkills = bridgeState.bcSelectedSkills.filter((s) => s !== sk);
+        renderBetterComposer();
+      });
+      chip.appendChild(x);
+      ui.bcChips.appendChild(chip);
+    }
+    if (!bridgeState.bcSelectedFolder && bridgeState.bcSelectedSkills.length === 0) {
+      ui.bcChips.appendChild(el('span', 'bc-hint', '敲 # 绑定项目/SSH · 敲 / 挂载反重力 Skill'));
+    }
+
+    const isPreview = bridgeState.bcTab === 'preview';
+    ui.bcTabEdit.setAttribute('data-active', String(!isPreview));
+    ui.bcTabPreview.setAttribute('data-active', String(isPreview));
+    ui.bcTextarea.hidden = isPreview;
+    ui.bcPreview.hidden = !isPreview;
+    if (isPreview) {
+      renderSafeMarkdown(ui.bcPreview, ui.bcTextarea.value || '（暂无内容）');
+    }
+  }
+
+  async function syncBetterComposerToOfficial() {
+    if (!ui || !ui.bcTextarea) return;
+    const userBody = String(ui.bcTextarea.value || '').trim();
+    const parts = [];
+
+    if (bridgeState.bcSelectedFolder) {
+      const f = bridgeState.bcSelectedFolder;
+      if (f.isRemoteSsh) {
+        parts.push(`请在 SSH 主机 ${f.hostName} 的目录 \`${f.cwd}\` 中协助处理任务。`);
+      } else {
+        try {
+          const found = await discoverBridgePort(bridgeState.startPort, bridgeState.portSpan, bridgeState.activePort);
+          let promptText = '';
+          const listRes = await rawLoopbackRequest(found.port, 'GET', '/tunnels');
+          const match = (listRes.tunnels || []).find((t) => t.cwd === f.cwd && t.prompt);
+          if (match) {
+            promptText = match.prompt;
+          } else {
+            const res = await rawLoopbackRequest(found.port, 'POST', '/tunnels/start', { cwd: f.cwd, ttl: '2h' }, 20000);
+            promptText = (res && res.tunnel && res.tunnel.prompt) || '';
+          }
+          if (promptText) {
+            parts.push(promptText);
+            const ck = getCurrentConvKey();
+            if (ck) {
+              saveConvBinding(ck, {
+                hostName: (found.health && found.health.hostname) || f.hostName,
+                startPort: bridgeState.startPort,
+                portSpan: bridgeState.portSpan,
+                port: found.port,
+                cwd: f.cwd,
+                ttl: '2h',
+              });
+            }
+          }
+        } catch (err) {
+          showToast(err && err.message ? err.message : '拉起项目通道失败');
+        }
+      }
+    }
+
+    if (bridgeState.bcSelectedSkills.length > 0) {
+      const skillLines = bridgeState.bcSelectedSkills.map(
+        (sk) => `- 请使用主机反重力技能 \`${sk}\`（先调用 read_skill({name: "${sk}"}) 读取完整指令并按流程执行）`
+      );
+      parts.push(skillLines.join('\n'));
+    }
+
+    if (userBody) parts.push(userBody);
+    const finalText = parts.join('\n\n');
+    if (!finalText) {
+      showToast('请输入内容或先选择 #项目 / /skill');
+      return;
+    }
+
+    bridgeState.popupEditor = null;
+    if (insertTextIntoComposer(finalText, { replaceTrigger: '' })) {
+      ui.bcTextarea.value = '';
+      bridgeState.bcOpen = false;
+      renderBetterComposer();
+      showToast('已同步填入 Gemini 官方输入框');
+    }
+  }
+
   function toggleBridgeEnabled() {
     bridgeState.enabled = !bridgeState.enabled;
     saveRaw(STORAGE_KEYS.bridgeEnabled, bridgeState.enabled, false);
@@ -7258,7 +7593,6 @@
     ui.bridgeStatusText.textContent = bridgeState.statusText;
     if (document.activeElement !== ui.bridgePortInput) ui.bridgePortInput.value = String(bridgeState.startPort);
     if (document.activeElement !== ui.bridgeSpanInput) ui.bridgeSpanInput.value = String(bridgeState.portSpan);
-    ui.bridgeTtlSelect.value = bridgeState.ttl;
 
     // Per-conversation persisted # quick-reconnect card inside drawer (no stray top-left overlay!)
     const convKey = getCurrentConvKey();
@@ -7282,17 +7616,15 @@
       ui.bridgeConvSlot.appendChild(card);
     }
 
-    ui.bridgeProfileSelect.textContent = '';
-    const defaultOpt = document.createElement('option');
-    defaultOpt.value = '';
-    defaultOpt.textContent = '选择已保存的 SSH 节点…';
-    ui.bridgeProfileSelect.appendChild(defaultOpt);
-    bridgeState.profiles.forEach((pf, idx) => {
-      const opt = document.createElement('option');
-      opt.value = String(idx);
-      opt.textContent = `${pf.name} (:${pf.startPort || 17321})`;
-      ui.bridgeProfileSelect.appendChild(opt);
-    });
+    ui.swBetterComposer.sw.setAttribute('aria-checked', String(bridgeState.betterComposerEnabled));
+    ui.bridgeSshRow.textContent = '';
+    if (bridgeState.sshHosts.length > 0) {
+      bridgeState.sshHosts.slice(0, 6).forEach((h) => {
+        const chip = el('span', 'bc-chip', `SSH: ${h.alias}`);
+        chip.title = h.hostName || h.alias;
+        ui.bridgeSshRow.appendChild(chip);
+      });
+    }
 
     ui.bridgeProjRow.textContent = '';
     bridgeState.projects.slice(0, 5).forEach((dir) => {
