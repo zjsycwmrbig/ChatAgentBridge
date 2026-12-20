@@ -28,6 +28,8 @@ const DEFAULT_BRIDGE_PORT_SPAN = 15;
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_SKILL_INLINE_BYTES = 128 * 1024;
 const MAX_SAVED_PROJECTS = 20;
+const MAX_TUNNEL_HISTORY = 40;
+const EXPIRING_SOON_MS = 5 * 60 * 1000;
 
 function getBridgeDir() {
   const dir = path.dirname(getConfigPath());
@@ -48,6 +50,137 @@ function getBridgeLogPath() {
 
 function getProjectsPath() {
   return path.join(getBridgeDir(), 'projects.json');
+}
+
+function getTunnelHistoryPath() {
+  return path.join(getBridgeDir(), 'tunnel-history.json');
+}
+
+function loadTunnelHistory(historyPath = getTunnelHistoryPath()) {
+  if (!historyPath || !fs.existsSync(historyPath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(historyPath, 'utf8'));
+    return Array.isArray(parsed) ? parsed.filter((r) => r && r.tunnelId) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTunnelHistory(records, historyPath = getTunnelHistoryPath()) {
+  if (!historyPath) return;
+  const sanitized = records.slice(0, MAX_TUNNEL_HISTORY).map((r) => ({
+    tunnelId: r.tunnelId,
+    cwd: r.cwd || '',
+    mcpUrl: r.mcpUrl || '',
+    relay: r.relay || '',
+    startedAt: r.startedAt || null,
+    expiresAt: r.expiresAt || null,
+    ttlMs: r.ttlMs ?? null,
+    status: r.status || 'stopped',
+    stoppedAt: r.stoppedAt || null,
+    updatedAt: r.updatedAt || new Date().toISOString(),
+  }));
+  const dir = path.dirname(historyPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${historyPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(sanitized, null, 2)}
+`, { mode: 0o600 });
+  fs.renameSync(tmp, historyPath);
+  try {
+    fs.chmodSync(historyPath, 0o600);
+  } catch {}
+}
+
+function enrichTunnelStatus(rec, { isActive, now = Date.now() }) {
+  const startedAtMs = rec.startedAt ? Date.parse(rec.startedAt) : NaN;
+  const expiresAtMs = rec.expiresAt ? Date.parse(rec.expiresAt) : NaN;
+  const hasExpiry = Number.isFinite(expiresAtMs);
+  const remainingMs = hasExpiry ? Math.max(0, expiresAtMs - now) : null;
+  const uptimeMs = isActive && Number.isFinite(startedAtMs) ? Math.max(0, now - startedAtMs) : null;
+
+  let status;
+  let stoppedAt = rec.stoppedAt || null;
+  if (isActive) {
+    if (hasExpiry && expiresAtMs <= now) status = 'expired';
+    else if (hasExpiry && remainingMs <= EXPIRING_SOON_MS) status = 'expiring';
+    else status = 'running';
+    stoppedAt = null;
+  } else {
+    if (rec.status === 'stopped') {
+      status = 'stopped';
+    } else if (hasExpiry && expiresAtMs <= now) {
+      status = 'expired';
+      stoppedAt = stoppedAt || rec.expiresAt;
+    } else {
+      status = rec.status === 'error' ? 'error' : 'stopped';
+      stoppedAt = stoppedAt || new Date(now).toISOString();
+    }
+  }
+
+  return {
+    tunnelId: rec.tunnelId,
+    cwd: rec.cwd || '',
+    mcpUrl: rec.mcpUrl || '',
+    relay: rec.relay || '',
+    startedAt: rec.startedAt || null,
+    expiresAt: rec.expiresAt || null,
+    ttlMs: rec.ttlMs ?? null,
+    uptimeMs,
+    remainingMs: isActive ? remainingMs : (status === 'expired' ? 0 : null),
+    status,
+    stoppedAt,
+    updatedAt: new Date(now).toISOString(),
+    prompt: isActive ? (rec.prompt || '') : '',
+  };
+}
+
+function buildTunnelsSnapshot({ listTunnelsFn, historyPath = getTunnelHistoryPath(), now = Date.now() }) {
+  const liveRaw = listTunnelsFn() || [];
+  const prevHistory = loadTunnelHistory(historyPath);
+  const liveMap = new Map();
+  const activeList = [];
+
+  for (const t of liveRaw) {
+    if (!t || !t.tunnelId) continue;
+    const enriched = enrichTunnelStatus(t, { isActive: true, now });
+    liveMap.set(enriched.tunnelId, enriched);
+    activeList.push(enriched);
+  }
+
+  const historyList = [];
+  const seen = new Set(liveMap.keys());
+  for (const old of prevHistory) {
+    if (!old || !old.tunnelId || seen.has(old.tunnelId)) continue;
+    seen.add(old.tunnelId);
+    historyList.push(enrichTunnelStatus(old, { isActive: false, now }));
+  }
+
+  // Persist merged ledger (active first, then recent inactive)
+  try {
+    saveTunnelHistory([...activeList, ...historyList], historyPath);
+  } catch {}
+
+  const stats = {
+    running: 0,
+    expiring: 0,
+    expired: 0,
+    stopped: 0,
+    active: activeList.length,
+    total: activeList.length + historyList.length,
+  };
+  for (const item of [...activeList, ...historyList]) {
+    if (item.status === 'running') stats.running += 1;
+    else if (item.status === 'expiring') stats.expiring += 1;
+    else if (item.status === 'expired') stats.expired += 1;
+    else stats.stopped += 1;
+  }
+
+  return {
+    now: new Date(now).toISOString(),
+    stats,
+    tunnels: activeList,
+    history: historyList,
+  };
 }
 
 function readBridgeState() {
@@ -313,6 +446,7 @@ function createLocalBridgeServer(options = {}) {
   const stopTunnelFn = options.stopTunnelFn || stopDaemonTunnel;
   const listTunnelsFn = options.listTunnelsFn || listActiveTunnels;
   const resolveTunnelFn = options.resolveTunnelFn || resolveTunnelRecord;
+  const historyPath = options.tunnelHistoryPath !== undefined ? options.tunnelHistoryPath : getTunnelHistoryPath();
 
   const server = http.createServer(async (req, res) => {
     const reqStart = Date.now();
@@ -336,7 +470,7 @@ function createLocalBridgeServer(options = {}) {
         return sendJson(res, 200, {
           ok: true,
           service: 'chat-agent-local-bridge',
-          version: '1.1.0',
+          version: '1.2.0',
           hostname: os.hostname(),
           platform: `${process.platform}-${process.arch}`,
           port: addr && typeof addr === 'object' ? addr.port : startPort,
@@ -371,22 +505,22 @@ function createLocalBridgeServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/tunnels') {
-        const tunnels = listTunnelsFn().map((t) => ({
-          tunnelId: t.tunnelId,
-          cwd: t.cwd,
-          mcpUrl: t.mcpUrl,
-          relay: t.relay,
-          startedAt: t.startedAt,
-          expiresAt: t.expiresAt || null,
-          ttlMs: t.ttlMs ?? null,
-          prompt: t.prompt || '',
-        }));
+        const snapshot = buildTunnelsSnapshot({ listTunnelsFn, historyPath });
         return sendJson(res, 200, {
           ok: true,
           hostname: os.hostname(),
-          count: tunnels.length,
-          tunnels,
+          now: snapshot.now,
+          count: snapshot.tunnels.length,
+          stats: snapshot.stats,
+          tunnels: snapshot.tunnels,
+          history: snapshot.history,
         });
+      }
+
+      if (method === 'POST' && pathname === '/tunnels/clear-history') {
+        const snapshot = buildTunnelsSnapshot({ listTunnelsFn, historyPath });
+        saveTunnelHistory(snapshot.tunnels, historyPath);
+        return sendJson(res, 200, { ok: true, cleared: snapshot.history.length });
       }
 
       if (method === 'POST' && pathname === '/tunnels/start') {
@@ -432,18 +566,29 @@ function createLocalBridgeServer(options = {}) {
           skillsEnabled,
         });
         recordSavedProject(resolvedCwd);
-
-        return sendJson(res, 200, {
-          ok: true,
-          tunnel: {
+        const now = Date.now();
+        const startedAt = info.startedAt || new Date(now).toISOString();
+        const enriched = enrichTunnelStatus(
+          {
             tunnelId: info.tunnelId,
             cwd: info.cwd || resolvedCwd,
             mcpUrl: info.mcpUrl,
             relay: info.relay || relay,
+            startedAt,
             expiresAt: info.expiresAt || null,
             ttlMs: info.ttlMs ?? ttlMs,
             prompt: info.prompt || '',
           },
+          { isActive: true, now }
+        );
+        try {
+          const prev = loadTunnelHistory(historyPath).filter((r) => r.tunnelId !== enriched.tunnelId);
+          saveTunnelHistory([enriched, ...prev], historyPath);
+        } catch {}
+
+        return sendJson(res, 200, {
+          ok: true,
+          tunnel: enriched,
         });
       }
 
@@ -452,7 +597,29 @@ function createLocalBridgeServer(options = {}) {
         const targetId = stopMatch[1];
         const record = resolveTunnelFn(targetId);
         await stopTunnelFn(record);
-        return sendJson(res, 200, { ok: true, stopped: record.tunnelId });
+        try {
+          const nowIso = new Date().toISOString();
+          const prev = loadTunnelHistory(historyPath);
+          const updated = prev.map((r) =>
+            r.tunnelId === record.tunnelId ? { ...r, status: 'stopped', stoppedAt: nowIso, updatedAt: nowIso } : r
+          );
+          if (!updated.some((r) => r.tunnelId === record.tunnelId)) {
+            updated.unshift({
+              tunnelId: record.tunnelId,
+              cwd: record.cwd || '',
+              mcpUrl: record.mcpUrl || '',
+              relay: record.relay || '',
+              startedAt: record.startedAt || null,
+              expiresAt: record.expiresAt || null,
+              ttlMs: record.ttlMs ?? null,
+              status: 'stopped',
+              stoppedAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+          saveTunnelHistory(updated, historyPath);
+        } catch {}
+        return sendJson(res, 200, { ok: true, stopped: record.tunnelId, status: 'stopped' });
       }
 
       if (method === 'GET' && pathname === '/skills') {

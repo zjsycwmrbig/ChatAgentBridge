@@ -568,7 +568,10 @@ async function run() {
     assert.strictEqual(ttlHostInfo.ttlMs, 1200);
     assert.ok(ttlHostInfo.expiresAt);
 
-    await new Promise((r) => setTimeout(r, 1500));
+    const expireDeadline = Date.now() + 4000;
+    while (!expiredEvent && Date.now() < expireDeadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
     assert.ok(expiredEvent, 'onExpire should be called after TTL elapses');
     res = await mcpCall(ttlInfo.mcpUrl, ttlInfo.token, { jsonrpc: '2.0', id: 81, method: 'ping' });
     assert.strictEqual(res.status, 401);

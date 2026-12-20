@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.5.3
+// @version      2.6.0
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.5.3';
+  const VERSION = '2.6.0';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -135,8 +135,8 @@
     bridgeTtl: 'gemini_helper_bridge_ttl',
     bridgeProfiles: 'gemini_helper_bridge_profiles',
     bridgeConvBindings: 'gemini_helper_bridge_conv_bindings',
-    betterComposerEnabled: 'gemini_helper_better_composer_enabled',
-    bcShortcut: 'gemini_helper_bc_shortcut',
+    bridgeTunnelCache: 'gemini_helper_bridge_tunnel_cache',
+    bridgeFavFolders: 'gemini_helper_bridge_fav_folders',
     enabled: 'gemini_auto_allow_enabled',
     allowUnsafe: 'gemini_auto_allow_unsafe',
     keepAliveRender: 'gemini_auto_allow_keep_alive_render',
@@ -423,6 +423,7 @@
   }
 
   function normalizeActiveTab(tab) {
+    if (tab === 'tunnels') return 'tunnels';
     return tab === 'enhance' || tab === 'auto' ? 'enhance' : 'spaces';
   }
 
@@ -4019,6 +4020,10 @@
         transition: transform 0.26s var(--ease);
       }
       .shell[data-tab="enhance"] .tab-slider { transform: translateX(100%); }
+      .shell[data-bridge="on"] .tabs { grid-template-columns: 1fr 1fr 1fr; }
+      .shell[data-bridge="on"] .tab-slider { width: calc(33.3333% - 2px); }
+      .shell[data-bridge="on"][data-tab="tunnels"] .tab-slider { transform: translateX(100%); }
+      .shell[data-bridge="on"][data-tab="enhance"] .tab-slider { transform: translateX(200%); }
       .tab-btn {
         position: relative;
         z-index: 1;
@@ -4037,6 +4042,7 @@
         transition: color 0.18s ease;
       }
       .shell[data-tab="spaces"] .tab-btn[data-id="spaces"],
+      .shell[data-tab="tunnels"] .tab-btn[data-id="tunnels"],
       .shell[data-tab="enhance"] .tab-btn[data-id="enhance"] { color: var(--text); }
       .status-dot {
         width: 6px;
@@ -4068,6 +4074,7 @@
       }
       .view { display: none; flex-direction: column; gap: 10px; }
       .shell[data-tab="spaces"] .view[data-view="spaces"],
+      .shell[data-tab="tunnels"] .view[data-view="tunnels"],
       .shell[data-tab="enhance"] .view[data-view="enhance"] {
         display: flex;
         animation: slideFadeIn 0.2s var(--ease);
@@ -4767,7 +4774,7 @@
     host.id = ROOT_ID;
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const styleEl = document.createElement('style');
-    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.bc-dock {\n  position: fixed; top: 64px; bottom: auto; left: 50%; transform: translateY(-16px) scale(0.985);\n  width: min(740px, 92vw); max-height: 46vh; overflow-y: auto; z-index: 2147483645;\n  display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;\n  border-radius: 16px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n  opacity: 0; pointer-events: none; visibility: hidden;\n  transition: opacity .22s var(--ease), transform .24s var(--ease), visibility .22s;\n}\n.bc-dock[data-open="true"] {\n  opacity: 1; pointer-events: auto; visibility: visible;\n  transform: translateY(0) scale(1);\n}\n.bc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 22px; flex: 1; }\n.bc-chip {\n  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;\n  font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  background: var(--card); border: 1px solid var(--border); color: var(--text);\n}\n.bc-chip.kind-folder { background: var(--on-soft); border-color: rgba(52,211,153,0.45); color: var(--on); }\n.bc-chip.kind-skill { background: var(--active-bg); border-color: rgba(138,180,248,0.45); color: var(--primary); }\n.bc-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 12px; padding: 0 2px; opacity: 0.75; }\n.bc-chip-x:hover { opacity: 1; }\n.bc-tabs { display: inline-flex; gap: 3px; background: var(--card); padding: 2px; border-radius: 8px; border: 1px solid var(--border); }\n.bc-tab {\n  border: none; background: transparent; color: var(--muted); font-size: 11px;\n  padding: 3px 8px; border-radius: 6px; cursor: pointer;\n}\n.bc-tab[data-active="true"] { background: var(--active-bg); color: var(--primary); font-weight: 600; }\n.bc-textarea {\n  width: 100%; min-height: 76px; max-height: 240px; resize: vertical; box-sizing: border-box;\n  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.55; outline: none;\n}\n.bc-textarea:focus { border-color: var(--primary); }\n.bc-preview {\n  min-height: 76px; max-height: 240px; overflow-y: auto; padding: 8px 12px;\n  border-radius: 10px; border: 1px solid var(--border); background: var(--card);\n  font-size: 13px; line-height: 1.6;\n}\n.bc-preview h1, .bc-preview h2, .bc-preview h3 { margin: 6px 0 4px; font-size: 14px; }\n.bc-preview p { margin: 4px 0; }\n.bc-preview pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }\n.bc-preview code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 1px 4px; border-radius: 4px; background: var(--bg); }\n.bc-preview blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--primary); color: var(--muted); }\n.bc-preview ul { margin: 4px 0; padding-left: 18px; }\n.bc-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.bc-hint { font-size: 11px; color: var(--muted); }\n.bc-actions { display: flex; align-items: center; gap: 6px; }\n\n\n.bridge-chip-wrap {\n  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;\n}\n.bridge-chip-wrap > * {\n  flex: 0 1 auto !important; max-width: 100%; overflow: hidden;\n  text-overflow: ellipsis; white-space: nowrap;\n}\n.bc-fab-wrap {\n  position: fixed; z-index: 2147483644; pointer-events: auto;\n  display: inline-flex; flex-direction: column; align-items: flex-end; gap: 8px;\n}\n.bc-fab {\n  display: inline-flex; flex-direction: column; align-items: center; justify-content: center;\n  gap: 5px; width: 14px; height: 56px; padding: 0; user-select: none; touch-action: none;\n  border-radius: 999px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text);\n  cursor: pointer; box-shadow: var(--shadow-sm); backdrop-filter: blur(14px);\n  opacity: 0.78;\n  transition: width .22s var(--ease), height .22s var(--ease), opacity .2s, transform .18s var(--ease), border-color .2s, box-shadow .2s;\n}\n.bc-fab:hover, .bc-fab-wrap:hover .bc-fab {\n  width: 20px; height: 64px; opacity: 1; border-color: var(--primary);\n  box-shadow: 0 8px 24px rgba(0,0,0,0.36), 0 0 0 1px var(--primary);\n}\n.bc-fab.is-pressing {\n  transform: scale(0.92); border-color: var(--primary);\n  box-shadow: 0 0 0 4px var(--active-bg);\n}\n.bc-fab-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; background: var(--muted); transition: background .2s, box-shadow .2s; }\n.bc-fab-dot[data-state="online"] { background: var(--on); box-shadow: 0 0 0 2px var(--on-soft); animation: bcFabPulse 2.2s ease-in-out infinite; }\n.bc-fab-dot[data-state="offline"] { background: var(--danger); }\n.bc-fab-dot[data-state="idle"] { background: var(--primary); }\n.bc-fab-pill-bar { width: 3px; height: 22px; border-radius: 999px; background: var(--muted); opacity: 0.55; transition: background .2s, height .22s var(--ease), opacity .2s; }\n.bc-fab:hover .bc-fab-pill-bar { height: 26px; opacity: 0.95; }\n.bc-fab-pill-bar[data-state="online"] { background: var(--on); opacity: 0.85; }\n.bc-fab-pill-bar[data-state="offline"] { background: var(--danger); opacity: 0.8; }\n.bc-fab-pill-bar[data-state="idle"] { background: var(--primary); opacity: 0.75; }\n@keyframes bcFabPulse { 0%,100% { box-shadow: 0 0 0 2px var(--on-soft); } 50% { box-shadow: 0 0 0 4px rgba(52,211,153,0.08); } }\n.bc-fab-pop {\n  width: min(300px, 84vw); padding: 10px; border-radius: 14px;\n  border: 1px solid var(--border-strong); background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n  display: flex; flex-direction: column; gap: 7px;\n  opacity: 0; transform: translateY(8px) scale(0.96); transform-origin: bottom right;\n  pointer-events: none; visibility: hidden;\n  transition: opacity .2s var(--ease), transform .22s var(--ease), visibility .2s;\n}\n.bc-fab-pop[data-open="true"] {\n  opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; visibility: visible;\n}\n.bc-fab-pop-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px;\n  font-size: 11px; color: var(--muted); padding-bottom: 5px; border-bottom: 1px solid var(--border);\n}\n.bc-fab-list { display: flex; flex-direction: column; gap: 5px; max-height: 210px; overflow-y: auto; }\n.bc-fab-row {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 9px; background: var(--card); border: 1px solid var(--border);\n  font-size: 11.5px; cursor: pointer;\n  transition: background .16s, border-color .16s;\n}\n.bc-fab-row:hover { background: var(--card-hover); border-color: var(--primary); }\n.bc-fab-foot { font-size: 10.5px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 2px; }\n.bridge-tunnel-card { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--border); font-size: calc(11px * var(--fs, 1)); }\n.bridge-tunnel-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.bridge-tunnel-conv { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; max-width: 100%; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--primary); font-size: calc(10.5px * var(--fs, 1)); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-tunnel-conv:hover { border-color: var(--primary); background: var(--active-bg); }\n.spaces-tunnel-box { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); }\n.spaces-tunnel-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); font-weight: 600; color: var(--text); }\n.conv-tag.tunnel-on { background: var(--on-soft); color: var(--on); border-color: rgba(52,211,153,0.35); }\n.conv-tag.tunnel-off { background: var(--card); color: var(--muted); border-color: var(--border); }\n.bc-fab-row-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }\n.bc-fab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
+    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(440px, 92vw); max-height: 300px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 12px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 14px 36px rgba(0,0,0,.35); backdrop-filter: blur(14px);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 11px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px;\n  cursor: pointer; border: 1px solid transparent;\n}\n.slash-item[data-active="true"], .slash-item:hover { background: var(--card-hover); border-color: var(--border); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.bc-fab-wrap {\n  position: fixed; z-index: 2147483644; pointer-events: auto;\n  display: inline-flex; flex-direction: row; align-items: flex-end; gap: 8px;\n}\n.bc-fab-wrap[data-dir="left"] { flex-direction: row-reverse; }\n.bc-fab {\n  display: inline-flex; flex-direction: column; align-items: center; justify-content: center;\n  gap: 5px; width: 14px; height: 58px; padding: 0; user-select: none;\n  border-radius: 999px; border: 1px solid var(--border-strong);\n  background: var(--bg-solid); color: var(--text);\n  cursor: pointer; box-shadow: var(--shadow-sm); backdrop-filter: blur(14px);\n  opacity: 0.78;\n  transition: width .22s var(--ease), height .22s var(--ease), opacity .2s, border-color .2s, box-shadow .2s;\n}\n.bc-fab:hover, .bc-fab-wrap:hover .bc-fab, .bc-fab-wrap[data-open="true"] .bc-fab {\n  width: 20px; height: 66px; opacity: 1; border-color: var(--primary);\n  box-shadow: 0 8px 24px rgba(0,0,0,0.36), 0 0 0 1px var(--primary);\n}\n.bc-fab-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; background: var(--muted); transition: background .2s, box-shadow .2s; }\n.bc-fab-dot[data-state="online"] { background: var(--on); box-shadow: 0 0 0 2px var(--on-soft); animation: bcFabPulse 2.2s ease-in-out infinite; }\n.bc-fab-dot[data-state="expiring"] { background: #f59e0b; box-shadow: 0 0 0 2px rgba(245,158,11,0.22); }\n.bc-fab-dot[data-state="offline"] { background: var(--danger); }\n.bc-fab-dot[data-state="idle"] { background: var(--primary); }\n.bc-fab-pill-bar { width: 3px; height: 22px; border-radius: 999px; background: var(--muted); opacity: 0.55; transition: background .2s, height .22s var(--ease), opacity .2s; }\n.bc-fab-wrap:hover .bc-fab-pill-bar, .bc-fab-wrap[data-open="true"] .bc-fab-pill-bar { height: 28px; opacity: 0.95; }\n.bc-fab-pill-bar[data-state="online"] { background: var(--on); opacity: 0.85; }\n.bc-fab-pill-bar[data-state="expiring"] { background: #f59e0b; opacity: 0.9; }\n.bc-fab-pill-bar[data-state="offline"] { background: var(--danger); opacity: 0.8; }\n.bc-fab-pill-bar[data-state="idle"] { background: var(--primary); opacity: 0.75; }\n@keyframes bcFabPulse { 0%,100% { box-shadow: 0 0 0 2px var(--on-soft); } 50% { box-shadow: 0 0 0 4px rgba(52,211,153,0.08); } }\n.bc-fab-pop {\n  width: min(332px, 84vw); max-height: 430px; padding: 10px; border-radius: 14px;\n  border: 1px solid var(--border-strong); background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); backdrop-filter: blur(18px);\n  display: flex; flex-direction: column; gap: 8px;\n  opacity: 0; transform: translateX(-10px) scale(0.96); transform-origin: left bottom;\n  pointer-events: none; visibility: hidden;\n  transition: opacity .2s var(--ease), transform .22s var(--ease), visibility .2s;\n}\n.bc-fab-wrap[data-dir="left"] .bc-fab-pop { transform: translateX(10px) scale(0.96); transform-origin: right bottom; }\n.bc-fab-pop[data-open="true"] {\n  opacity: 1; transform: translateX(0) scale(1); pointer-events: auto; visibility: visible;\n}\n.bc-fab-tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 3px; padding: 2px; border-radius: 9px; background: var(--card); border: 1px solid var(--border); }\n.bc-fab-tab { border: none; background: transparent; color: var(--muted); font-size: 11px; padding: 4px 4px; border-radius: 7px; cursor: pointer; transition: background .15s, color .15s; }\n.bc-fab-tab[data-active="true"] { background: var(--active-bg); color: var(--primary); font-weight: 600; }\n.bc-fab-search {\n  width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 8px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: 11.5px; outline: none;\n}\n.bc-fab-search:focus { border-color: var(--primary); }\n.bc-fab-sec { font-size: 10px; font-weight: 600; color: var(--muted); padding: 2px 2px 0; display: flex; justify-content: space-between; }\n.bc-fab-list { display: flex; flex-direction: column; gap: 5px; max-height: 290px; overflow-y: auto; padding-right: 2px; }\n.bc-fab-row {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 9px; background: var(--card); border: 1px solid var(--border);\n  font-size: 11.5px; cursor: pointer; transition: background .15s, border-color .15s;\n}\n.bc-fab-row:hover { background: var(--card-hover); border-color: var(--primary); }\n.bc-fab-row-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }\n.bc-fab-row-top { display: flex; align-items: center; gap: 5px; min-width: 0; }\n.bc-fab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; }\n.bc-fab-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }\n.bc-fab-star { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 3px; line-height: 1; flex-shrink: 0; }\n.bc-fab-star[data-fav="true"] { color: #f59e0b; }\n.bc-fab-star:hover { transform: scale(1.15); }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; font-weight: 600; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-warn { background: rgba(245,158,11,0.16); color: #f59e0b; }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n.bc-fab-tag.is-muted { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }\n.tunnels-summary { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border-radius: 11px; background: var(--card); border: 1px solid var(--border); }\n.tunnels-stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }\n.tunnels-stat-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 4px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); }\n.tunnels-stat-val { font-size: calc(14px * var(--fs, 1)); font-weight: 700; font-variant-numeric: tabular-nums; }\n.tunnels-stat-lbl { font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-card { display: flex; flex-direction: column; gap: 5px; padding: 8px 9px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); font-size: calc(11px * var(--fs, 1)); }\n.bridge-tunnel-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.bridge-tunnel-sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-conv { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; max-width: 100%; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--primary); font-size: calc(10.5px * var(--fs, 1)); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-tunnel-conv:hover { border-color: var(--primary); background: var(--active-bg); }\n.conv-tag.tunnel-on { background: var(--on-soft); color: var(--on); border-color: rgba(52,211,153,0.35); }\n.conv-tag.tunnel-off { background: var(--card); color: var(--muted); border-color: var(--border); }\n.bc-fab-row-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }\n.bc-fab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
     shadow.appendChild(styleEl);
 
     const shell = el('div', 'shell');
@@ -4835,6 +4842,18 @@
     tabSpaces.type = 'button';
     tabSpaces.setAttribute('data-id', 'spaces');
     tabSpaces.addEventListener('click', () => setActiveTab('spaces'));
+    const tabTunnels = el('button', 'tab-btn');
+    tabTunnels.type = 'button';
+    tabTunnels.setAttribute('data-id', 'tunnels');
+    tabTunnels.hidden = !bridgeState.enabled;
+    tabTunnels.appendChild(el('span', '', '隧道'));
+    const tabTunnelsCount = el('span', 'mini-badge');
+    tabTunnelsCount.hidden = true;
+    tabTunnels.appendChild(tabTunnelsCount);
+    tabTunnels.addEventListener('click', () => {
+      setActiveTab('tunnels');
+      refreshBridgeData({ silent: true });
+    });
     const tabEnhance = el('button', 'tab-btn');
     tabEnhance.type = 'button';
     tabEnhance.setAttribute('data-id', 'enhance');
@@ -4845,6 +4864,7 @@
     tabEnhance.appendChild(tabAutoCount);
     tabEnhance.addEventListener('click', () => setActiveTab('enhance'));
     tabs.appendChild(tabSpaces);
+    tabs.appendChild(tabTunnels);
     tabs.appendChild(tabEnhance);
 
     const body = el('div', 'body');
@@ -5094,36 +5114,6 @@
 
     const bridgeConvSlot = el('div', '');
 
-    const swBetterComposer = createSwitchRow(
-      '强化输入框（实验）',
-      '官方框旁悬浮小按钮（悬停看隧道状态，点击打开强化框）',
-      toggleBetterComposerEnabled
-    );
-    const bcShortcutField = el('div', 'bridge-field');
-    bcShortcutField.appendChild(el('span', 'bridge-label', '强化输入框呼出快捷键（点输入框后直接按组合键）'));
-    const bcShortcutInput = el('input', 'bridge-input');
-    bcShortcutInput.type = 'text';
-    bcShortcutInput.readOnly = true;
-    bcShortcutInput.placeholder = 'Alt+E';
-    bcShortcutInput.addEventListener('keydown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === 'Backspace' || e.key === 'Delete') {
-        bridgeState.bcShortcut = 'Alt+E';
-        saveRaw(STORAGE_KEYS.bcShortcut, bridgeState.bcShortcut, false);
-        bcShortcutInput.value = bridgeState.bcShortcut;
-        return;
-      }
-      const combo = formatShortcutFromEvent(e);
-      if (!combo) return;
-      bridgeState.bcShortcut = combo;
-      saveRaw(STORAGE_KEYS.bcShortcut, combo, false);
-      bcShortcutInput.value = combo;
-      syncFloatingComposerFab();
-      showToast(`强化框快捷键已设为 ${combo}`);
-    });
-    bcShortcutField.appendChild(bcShortcutInput);
-
     const portRow = el('div', 'bridge-row');
     const portField = el('div', 'bridge-field');
     portField.appendChild(el('span', 'bridge-label', '起始端口 (127.0.0.1)'));
@@ -5152,20 +5142,15 @@
     portRow.appendChild(portField);
     portRow.appendChild(spanField);
 
-    const tunnelLabel = el('span', 'bridge-label', '运行中的本机隧道');
-    const bridgeTunnelList = el('div', 'bridge-tunnels');
     const bridgeHint = el(
       'div',
       'bridge-hint',
-      '长按悬浮条或按快捷键打开强化输入框；敲 # 选本机/SSH 目录，敲 / 挂载反重力 Skills，同步时自动复制到剪贴板。'
+      '开启后抽屉显示独立「隧道」页，并在输入框右侧提供悬浮快捷条（悬停向右展开：搜索项目、收藏常用目录、搜索反重力 Skills 并点击复制提示词）。'
     );
 
     bridgeBody.appendChild(bridgeStatusRow);
     bridgeBody.appendChild(bridgeConvSlot);
-    bridgeBody.appendChild(swBetterComposer.row);
-    bridgeBody.appendChild(bcShortcutField);
     bridgeBody.appendChild(portRow);
-    bridgeBody.appendChild(tunnelLabel);
     const bridgeLogRow = el('div', 'bridge-row');
     const bridgeLogToggleBtn = el('button', 'bridge-btn', '查看排查日志');
     bridgeLogToggleBtn.type = 'button';
@@ -5190,7 +5175,6 @@
     bridgeLogRow.appendChild(bridgeLogToggleBtn);
     bridgeLogRow.appendChild(bridgeLogCopyBtn);
 
-    bridgeBody.appendChild(bridgeTunnelList);
     bridgeBody.appendChild(bridgeLogRow);
     bridgeBody.appendChild(bridgeLogBox);
     bridgeBody.appendChild(bridgeHint);
@@ -5212,7 +5196,16 @@
     slashPopup.appendChild(slashHead);
     slashPopup.appendChild(slashList);
 
+    const tunnelsView = el('div', 'view');
+    tunnelsView.setAttribute('data-view', 'tunnels');
+    const tunnelsContent = el('div');
+    tunnelsContent.style.display = 'flex';
+    tunnelsContent.style.flexDirection = 'column';
+    tunnelsContent.style.gap = '10px';
+    tunnelsView.appendChild(tunnelsContent);
+
     body.appendChild(spacesView);
+    body.appendChild(tunnelsView);
     body.appendChild(enhanceView);
 
     // 底栏 + 隐藏导入框
@@ -5299,55 +5292,6 @@
 
     shell.appendChild(handleAnchor);
     shell.appendChild(drawer);
-    const bcDock = el('div', 'bc-dock');
-    bcDock.setAttribute('data-open', 'false');
-    const bcTop = el('div', 'bc-top');
-    const bcChips = el('div', 'bc-chips');
-    const bcTabs = el('div', 'bc-tabs');
-    const bcTabEdit = el('button', 'bc-tab', '编辑');
-    bcTabEdit.type = 'button';
-    bcTabEdit.addEventListener('click', () => { bridgeState.bcTab = 'edit'; renderBetterComposer(); });
-    const bcTabPreview = el('button', 'bc-tab', 'MD 预览');
-    bcTabPreview.type = 'button';
-    bcTabPreview.addEventListener('click', () => { bridgeState.bcTab = 'preview'; renderBetterComposer(); });
-    bcTabs.appendChild(bcTabEdit);
-    bcTabs.appendChild(bcTabPreview);
-    bcTop.appendChild(bcChips);
-    bcTop.appendChild(bcTabs);
-
-    const bcTextarea = el('textarea', 'bc-textarea');
-    bcTextarea.placeholder = '在此输入任务… 敲 # 选本机目录或 SSH 主机，敲 / 挂载反重力 Skill（⌘/Ctrl+Enter 同步填入官方框）';
-    bcTextarea.addEventListener('input', () => updateQuickPopupFromEditor(bcTextarea));
-    bcTextarea.addEventListener('keydown', (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        e.preventDefault();
-        syncBetterComposerToOfficial();
-      } else if (e.key === 'Escape' && !bridgeState.popupOpen) {
-        e.preventDefault();
-        bridgeState.bcOpen = false;
-        renderBetterComposer();
-      }
-    });
-    const bcPreview = el('div', 'bc-preview');
-    bcPreview.hidden = true;
-
-    const bcFoot = el('div', 'bc-foot');
-    bcFoot.appendChild(el('span', 'bc-hint', '# 本机/SSH 文件夹 · / 反重力 Skills · ⌘/Ctrl+Enter 同步'));
-    const bcActions = el('div', 'bc-actions');
-    const bcCloseBtn = el('button', 'bridge-btn', '收起');
-    bcCloseBtn.type = 'button';
-    bcCloseBtn.addEventListener('click', () => { bridgeState.bcOpen = false; renderBetterComposer(); });
-    const bcSyncBtn = el('button', 'bridge-btn primary', '同步填入官方输入框');
-    bcSyncBtn.type = 'button';
-    bcSyncBtn.addEventListener('click', syncBetterComposerToOfficial);
-    bcActions.appendChild(bcCloseBtn);
-    bcActions.appendChild(bcSyncBtn);
-    bcFoot.appendChild(bcActions);
-
-    bcDock.appendChild(bcTop);
-    bcDock.appendChild(bcTextarea);
-    bcDock.appendChild(bcPreview);
-    bcDock.appendChild(bcFoot);
 
     const bcFabWrap = el('div', 'bc-fab-wrap');
     bcFabWrap.hidden = true;
@@ -5359,32 +5303,11 @@
     });
     bcFabWrap.addEventListener('mouseleave', () => {
       bcFabLeaveTimer = window.setTimeout(() => {
+        if (ui && ui.bcFabSearch && shadow.activeElement === ui.bcFabSearch) return;
         bridgeState.bcFabHover = false;
         syncFloatingComposerFab();
-      }, 220);
+      }, 260);
     });
-
-    const bcFabPop = el('div', 'bc-fab-pop');
-    bcFabPop.setAttribute('data-open', 'false');
-    const bcFabPopHead = el('div', 'bc-fab-pop-head');
-    bcFabPopHead.appendChild(el('span', '', '隧道状态（点击重连）'));
-    const bcFabPopShortcut = el('span', '', bridgeState.bcShortcut);
-    bcFabPopHead.appendChild(bcFabPopShortcut);
-    const bcFabList = el('div', 'bc-fab-list');
-    const bcFabFoot = el('div', 'bc-fab-foot');
-    bcFabFoot.appendChild(el('span', '', '长按悬浮条打开强化框'));
-    const bcFabOpenBtn = el('button', 'bridge-btn', '打开输入框');
-    bcFabOpenBtn.type = 'button';
-    bcFabOpenBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      bridgeState.bcFabHover = false;
-      syncFloatingComposerFab();
-      toggleBetterComposerOpen();
-    });
-    bcFabFoot.appendChild(bcFabOpenBtn);
-    bcFabPop.appendChild(bcFabPopHead);
-    bcFabPop.appendChild(bcFabList);
-    bcFabPop.appendChild(bcFabFoot);
 
     const bcFab = el('button', 'bc-fab');
     bcFab.type = 'button';
@@ -5392,48 +5315,73 @@
     const bcFabBar = el('span', 'bc-fab-pill-bar');
     bcFab.appendChild(bcFabDot);
     bcFab.appendChild(bcFabBar);
-    let bcFabPressTimer = null;
-    let bcFabLongPressed = false;
-    const cancelFabPress = () => {
-      if (bcFabPressTimer) {
-        window.clearTimeout(bcFabPressTimer);
-        bcFabPressTimer = null;
-      }
-      bcFab.classList.remove('is-pressing');
-    };
-    bcFab.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
-      ev.stopPropagation();
-      bcFabLongPressed = false;
-      cancelFabPress();
-      bcFab.classList.add('is-pressing');
-      bcFabPressTimer = window.setTimeout(() => {
-        bcFabPressTimer = null;
-        bcFabLongPressed = true;
-        bcFab.classList.remove('is-pressing');
-        bridgeState.bcFabHover = false;
-        syncFloatingComposerFab();
-        toggleBetterComposerOpen();
-      }, 380);
-    });
-    bcFab.addEventListener('pointerup', cancelFabPress);
-    bcFab.addEventListener('pointerleave', cancelFabPress);
-    bcFab.addEventListener('pointercancel', cancelFabPress);
     bcFab.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      if (bcFabLongPressed) {
-        bcFabLongPressed = false;
-        return;
-      }
       bridgeState.bcFabHover = !bridgeState.bcFabHover;
       syncFloatingComposerFab();
     });
 
-    bcFabWrap.appendChild(bcFabPop);
+    const bcFabPop = el('div', 'bc-fab-pop');
+    bcFabPop.setAttribute('data-open', 'false');
+    const bcFabTabs = el('div', 'bc-fab-tabs');
+    const bcFabTabProjects = el('button', 'bc-fab-tab', '项目 & 常用');
+    bcFabTabProjects.type = 'button';
+    bcFabTabProjects.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      bridgeState.fabTab = 'projects';
+      renderFloatingFabList();
+    });
+    const bcFabTabSkills = el('button', 'bc-fab-tab', 'Skills');
+    bcFabTabSkills.type = 'button';
+    bcFabTabSkills.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      bridgeState.fabTab = 'skills';
+      renderFloatingFabList();
+    });
+    const bcFabTabTunnels = el('button', 'bc-fab-tab', '隧道');
+    bcFabTabTunnels.type = 'button';
+    bcFabTabTunnels.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      bridgeState.fabTab = 'tunnels';
+      renderFloatingFabList();
+    });
+    bcFabTabs.appendChild(bcFabTabProjects);
+    bcFabTabs.appendChild(bcFabTabSkills);
+    bcFabTabs.appendChild(bcFabTabTunnels);
+
+    const bcFabSearch = el('input', 'bc-fab-search');
+    bcFabSearch.type = 'text';
+    bcFabSearch.placeholder = '搜索项目路径 / 常用文件夹 / 反重力 Skill…';
+    bcFabSearch.addEventListener('input', () => {
+      bridgeState.fabQuery = bcFabSearch.value;
+      renderFloatingFabList();
+    });
+    bcFabSearch.addEventListener('keydown', (ev) => {
+      ev.stopPropagation();
+      if (ev.key === 'Escape') {
+        bcFabSearch.blur();
+        bridgeState.bcFabHover = false;
+        syncFloatingComposerFab();
+      }
+    });
+    bcFabSearch.addEventListener('blur', () => {
+      window.setTimeout(() => {
+        if (!bcFabWrap.matches(':hover')) {
+          bridgeState.bcFabHover = false;
+          syncFloatingComposerFab();
+        }
+      }, 220);
+    });
+
+    const bcFabList = el('div', 'bc-fab-list');
+    bcFabPop.appendChild(bcFabTabs);
+    bcFabPop.appendChild(bcFabSearch);
+    bcFabPop.appendChild(bcFabList);
+
     bcFabWrap.appendChild(bcFab);
+    bcFabWrap.appendChild(bcFabPop);
 
     shell.appendChild(bcFabWrap);
-    shell.appendChild(bcDock);
     shell.appendChild(slashPopup);
     shadow.appendChild(shell);
     document.body.appendChild(host);
@@ -5454,7 +5402,10 @@
       drawer,
       acctLabel,
       pinBtn,
+      tabTunnels,
+      tabTunnelsCount,
       tabAutoCount,
+      tunnelsContent,
       currentSlot,
       searchInput,
       spacesDynamic,
@@ -5491,25 +5442,18 @@
       bridgeDot,
       bridgeStatusText,
       bridgeConvSlot,
-      swBetterComposer,
-      bcShortcutField,
-      bcShortcutInput,
       bcFabWrap,
       bcFabPop,
-      bcFabPopShortcut,
+      bcFabTabProjects,
+      bcFabTabSkills,
+      bcFabTabTunnels,
+      bcFabSearch,
       bcFabList,
       bcFab,
       bcFabDot,
       bcFabBar,
-      bcDock,
-      bcChips,
-      bcTabEdit,
-      bcTabPreview,
-      bcTextarea,
-      bcPreview,
       bridgePortInput,
       bridgeSpanInput,
-      bridgeTunnelList,
       bridgeLogBox,
       slashPopup,
       slashHeadTitle,
@@ -5953,21 +5897,6 @@
 
     while (ui.spacesDynamic.firstChild) ui.spacesDynamic.removeChild(ui.spacesDynamic.firstChild);
 
-    if (bridgeState.enabled && bridgeState.tunnels.length > 0) {
-      const box = el('div', 'spaces-tunnel-box');
-      const head = el('div', 'spaces-tunnel-head');
-      head.appendChild(el('span', '', `本机运行中隧道 (${bridgeState.tunnels.length})`));
-      const refBtn = el('button', 'bridge-btn', '刷新');
-      refBtn.type = 'button';
-      refBtn.addEventListener('click', () => refreshBridgeData({ silent: false }));
-      head.appendChild(refBtn);
-      box.appendChild(head);
-      for (const t of bridgeState.tunnels) {
-        box.appendChild(buildTunnelItemCard(t, { compact: true }));
-      }
-      ui.spacesDynamic.appendChild(box);
-    }
-
     if (state.pendingImport) {
       const card = el('div', 'inline-card');
       const fCount = state.pendingImport.folders.length;
@@ -6132,7 +6061,20 @@
     ui.shell.setAttribute('data-theme', state.darkTheme ? 'dark' : 'light');
     ui.shell.setAttribute('data-status', statusKey);
     ui.shell.setAttribute('data-open', String(state.drawerOpen));
+    ui.shell.setAttribute('data-bridge', bridgeState.enabled ? 'on' : 'off');
+    if (!bridgeState.enabled && state.activeTab === 'tunnels') {
+      state.activeTab = 'spaces';
+    }
     ui.shell.setAttribute('data-tab', state.activeTab);
+    if (ui.tabTunnels) ui.tabTunnels.hidden = !bridgeState.enabled;
+    if (ui.tabTunnelsCount) {
+      const activeCnt = bridgeState.tunnels.length;
+      ui.tabTunnelsCount.textContent = String(activeCnt);
+      ui.tabTunnelsCount.hidden = activeCnt === 0;
+    }
+    if (bridgeState.enabled && state.activeTab === 'tunnels') {
+      renderTunnelsTab();
+    }
     ui.shell.setAttribute('data-side', state.handlePos.side);
     const fontPreset = getFontPreset(state.fontScale);
     const fontIdx = FONT_PRESETS.indexOf(fontPreset);
@@ -6580,16 +6522,18 @@
     statusText: '未连接',
     hostname: '',
     tunnels: [],
+    tunnelHistory: [],
+    tunnelStats: { running: 0, expiring: 0, expired: 0, stopped: 0, active: 0, total: 0 },
+    tunnelCacheUpdatedAt: 0,
+    favFolders: Array.isArray(loadRaw(STORAGE_KEYS.bridgeFavFolders, []))
+      ? loadRaw(STORAGE_KEYS.bridgeFavFolders, []).filter((p) => typeof p === 'string' && p.trim())
+      : [],
     projects: [],
     sshHosts: [],
     skills: [],
-    betterComposerEnabled: Boolean(loadRaw(STORAGE_KEYS.betterComposerEnabled, false)),
-    bcShortcut: String(loadRaw(STORAGE_KEYS.bcShortcut, 'Alt+E') || 'Alt+E'),
     bcFabHover: false,
-    bcOpen: false,
-    bcTab: 'edit',
-    bcSelectedFolder: null,
-    bcSelectedSkills: [],
+    fabTab: 'projects',
+    fabQuery: '',
     skillsFetchedAt: 0,
     popupOpen: false,
     popupTrigger: '/',
@@ -6598,6 +6542,58 @@
     popupQuery: '',
     popupEditor: null,
   };
+
+  (function hydrateTunnelCache() {
+    const cached = loadRaw(STORAGE_KEYS.bridgeTunnelCache, null);
+    if (!cached || typeof cached !== 'object') return;
+    if (Array.isArray(cached.tunnels)) bridgeState.tunnels = cached.tunnels;
+    if (Array.isArray(cached.history)) bridgeState.tunnelHistory = cached.history;
+    if (cached.stats && typeof cached.stats === 'object') bridgeState.tunnelStats = cached.stats;
+    if (cached.hostname) bridgeState.hostname = cached.hostname;
+    if (cached.updatedAt) bridgeState.tunnelCacheUpdatedAt = Number(cached.updatedAt) || 0;
+  })();
+
+  function toggleFavoriteFolder(dirPath) {
+    const clean = String(dirPath || '').trim();
+    if (!clean) return;
+    const exists = bridgeState.favFolders.includes(clean);
+    bridgeState.favFolders = exists
+      ? bridgeState.favFolders.filter((p) => p !== clean)
+      : [clean, ...bridgeState.favFolders].slice(0, 30);
+    saveRaw(STORAGE_KEYS.bridgeFavFolders, bridgeState.favFolders, false);
+    showToast(exists ? '已取消收藏文件夹' : '已收藏到常用文件夹（浏览器缓存）');
+    renderFloatingFabList();
+  }
+
+  function formatTunnelRemaining(t, { isCachedOffline = false } = {}) {
+    if (isCachedOffline && (t.status === 'running' || t.status === 'expiring')) {
+      return '离线缓存（待同步）';
+    }
+    if (t.status === 'expired') return '已过期';
+    if (t.status === 'stopped') return '已停止';
+    const expMs = t.expiresAt ? Date.parse(t.expiresAt) : NaN;
+    if (!Number.isFinite(expMs)) return '无过期限制';
+    const rem = Math.max(0, expMs - Date.now());
+    if (rem <= 0) return '已过期';
+    const mins = Math.floor(rem / 60000);
+    const hrs = Math.floor(mins / 60);
+    const m = mins % 60;
+    const endDate = new Date(expMs);
+    const hh = String(endDate.getHours()).padStart(2, '0');
+    const mm = String(endDate.getMinutes()).padStart(2, '0');
+    const durStr = hrs > 0 ? `${hrs}h ${m}m` : `${Math.max(1, m)}m`;
+    return `剩余 ${durStr}（${hh}:${mm} 过期）`;
+  }
+
+  function getTunnelStatusMeta(status, { isCachedOffline = false } = {}) {
+    if (isCachedOffline && (status === 'running' || status === 'expiring')) {
+      return { text: '缓存', cls: 'is-muted' };
+    }
+    if (status === 'running') return { text: '运行中', cls: 'is-on' };
+    if (status === 'expiring') return { text: '即将过期', cls: 'is-warn' };
+    if (status === 'expired') return { text: '已过期', cls: 'is-off' };
+    return { text: '已停止', cls: 'is-muted' };
+  }
 
   function getCurrentConvKey() {
     try {
@@ -6654,19 +6650,27 @@
     return matched.map((m) => m.conv);
   }
 
-  function buildTunnelItemCard(t, { compact = false } = {}) {
+  function buildTunnelItemCard(t, { isHistory = false, isCachedOffline = false } = {}) {
     const card = el('div', 'bridge-tunnel-card');
     const top = el('div', 'bridge-tunnel-top');
     const folder = String(t.cwd || '').split('/').filter(Boolean).pop() || t.cwd;
-    const label = `${t.tunnelId} · #${folder}`;
-    const meta = el('span', 'bridge-tunnel-meta', label);
-    meta.title = t.cwd || '';
-    const btnUse = el('button', 'bridge-btn', '填入');
-    btnUse.type = 'button';
-    btnUse.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      if (t.prompt) {
-        const ok = insertTextIntoComposer(t.prompt, { replaceTrigger: '', targetOfficial: true });
+    const stMeta = getTunnelStatusMeta(t.status || (isHistory ? 'stopped' : 'running'), { isCachedOffline });
+    const leftWrap = el('div', 'bc-fab-row-top');
+    leftWrap.style.flex = '1';
+    leftWrap.style.minWidth = '0';
+    leftWrap.appendChild(el('span', `bc-fab-tag ${stMeta.cls}`, stMeta.text));
+    const meta = el('span', 'bridge-tunnel-meta', `#${folder}`);
+    meta.title = `${t.cwd || ''} (${t.tunnelId || ''})`;
+    leftWrap.appendChild(meta);
+    top.appendChild(leftWrap);
+
+    if (!isHistory && t.prompt && !isCachedOffline) {
+      const btnUse = el('button', 'bridge-btn', '复制提示词');
+      btnUse.type = 'button';
+      btnUse.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        copyBridgeTextToClipboard(t.prompt);
+        insertTextIntoComposer(t.prompt, { replaceTrigger: '', targetOfficial: true });
         const ck = getCurrentConvKey();
         if (ck && t.cwd) {
           saveConvBinding(ck, {
@@ -6678,12 +6682,9 @@
             ttl: bridgeState.ttl,
           });
         }
-        if (ok) showToast(`已填入隧道 ${t.tunnelId} 并复制到剪贴板`);
-      }
-    });
-    top.appendChild(meta);
-    top.appendChild(btnUse);
-    if (!compact) {
+        showToast(`已复制隧道 ${t.tunnelId} 提示词到剪贴板`);
+      });
+      top.appendChild(btnUse);
       const btnStop = el('button', 'bridge-btn danger', '停');
       btnStop.type = 'button';
       btnStop.addEventListener('click', async (ev) => {
@@ -6697,8 +6698,21 @@
         }
       });
       top.appendChild(btnStop);
+    } else if (t.cwd) {
+      const btnRe = el('button', 'bridge-btn', '重连');
+      btnRe.type = 'button';
+      btnRe.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        connectFolderAndInsert({ cwd: t.cwd, hostName: bridgeState.hostname || '本机' }, { preferReuse: true });
+      });
+      top.appendChild(btnRe);
     }
     card.appendChild(top);
+
+    const sub = el('div', 'bridge-tunnel-sub');
+    sub.appendChild(el('span', '', t.tunnelId || '-'));
+    sub.appendChild(el('span', '', formatTunnelRemaining(t, { isCachedOffline })));
+    card.appendChild(sub);
 
     const linkedConvs = findConversationsForTunnel(t);
     for (const conv of linkedConvs.slice(0, 2)) {
@@ -6712,6 +6726,87 @@
       card.appendChild(convBtn);
     }
     return card;
+  }
+
+  function renderTunnelsTab() {
+    if (!ui || !ui.tunnelsContent) return;
+    const wrap = ui.tunnelsContent;
+    wrap.textContent = '';
+
+    const isOffline = bridgeState.status !== 'ok';
+    const stats = bridgeState.tunnelStats || {
+      running: bridgeState.tunnels.filter((t) => t.status !== 'expiring').length,
+      expiring: bridgeState.tunnels.filter((t) => t.status === 'expiring').length,
+      expired: bridgeState.tunnelHistory.filter((t) => t.status === 'expired').length,
+      stopped: bridgeState.tunnelHistory.filter((t) => t.status !== 'expired').length,
+    };
+
+    const summary = el('div', 'tunnels-summary');
+    const headRow = el('div', 'bridge-status-row');
+    const statusLeft = el('span', '');
+    const dot = el('span', 'bridge-dot');
+    dot.setAttribute('data-state', bridgeState.status);
+    statusLeft.appendChild(dot);
+    const cacheHint = isOffline && bridgeState.tunnelCacheUpdatedAt
+      ? `离线 · 缓存于 ${new Date(bridgeState.tunnelCacheUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+      : bridgeState.statusText;
+    statusLeft.appendChild(el('span', '', cacheHint));
+
+    const headBtns = el('div', '');
+    headBtns.style.display = 'flex';
+    headBtns.style.gap = '4px';
+    const refBtn = el('button', 'bridge-btn', '刷新');
+    refBtn.type = 'button';
+    refBtn.addEventListener('click', () => refreshBridgeData({ silent: false }));
+    headBtns.appendChild(refBtn);
+    if (bridgeState.tunnelHistory.length > 0 && !isOffline) {
+      const clrBtn = el('button', 'bridge-btn', '清历史');
+      clrBtn.type = 'button';
+      clrBtn.addEventListener('click', async () => {
+        try {
+          await bridgeRequest('POST', '/tunnels/clear-history');
+          showToast('已清空历史隧道记录');
+          refreshBridgeData({ silent: true });
+        } catch (err) {
+          showToast(err && err.message ? err.message : '清理失败');
+        }
+      });
+      headBtns.appendChild(clrBtn);
+    }
+    headRow.appendChild(statusLeft);
+    headRow.appendChild(headBtns);
+    summary.appendChild(headRow);
+
+    const grid = el('div', 'tunnels-stat-grid');
+    const mkStat = (val, lbl, color) => {
+      const cell = el('div', 'tunnels-stat-cell');
+      const vEl = el('span', 'tunnels-stat-val', String(val));
+      if (color) vEl.style.color = color;
+      cell.appendChild(vEl);
+      cell.appendChild(el('span', 'tunnels-stat-lbl', lbl));
+      return cell;
+    };
+    grid.appendChild(mkStat(stats.running || 0, '运行中', 'var(--on)'));
+    grid.appendChild(mkStat(stats.expiring || 0, '即将过期', '#f59e0b'));
+    grid.appendChild(mkStat((stats.expired || 0) + (stats.stopped || 0), '已过期/停止', 'var(--muted)'));
+    summary.appendChild(grid);
+    wrap.appendChild(summary);
+
+    wrap.appendChild(el('div', 'group-kicker', `运行中隧道 (${bridgeState.tunnels.length})`));
+    if (bridgeState.tunnels.length === 0) {
+      wrap.appendChild(el('div', 'bridge-hint', '暂无运行中的隧道。悬停输入框右侧悬浮条，点击任意项目目录即可快速建立隧道并复制提示词。'));
+    } else {
+      for (const t of bridgeState.tunnels) {
+        wrap.appendChild(buildTunnelItemCard(t, { isHistory: false, isCachedOffline: isOffline }));
+      }
+    }
+
+    if (bridgeState.tunnelHistory.length > 0) {
+      wrap.appendChild(el('div', 'group-kicker', `历史隧道 (${bridgeState.tunnelHistory.length})`));
+      for (const h of bridgeState.tunnelHistory.slice(0, 15)) {
+        wrap.appendChild(buildTunnelItemCard(h, { isHistory: true, isCachedOffline: isOffline }));
+      }
+    }
   }
 
   function saveConvBinding(convKey, binding) {
@@ -7208,14 +7303,38 @@
         rawLoopbackRequest(found.port, 'GET', '/ssh-hosts').catch(() => ({ hosts: [] })),
       ]);
       bridgeState.tunnels = Array.isArray(tunnelsRes.tunnels) ? tunnelsRes.tunnels : [];
+      bridgeState.tunnelHistory = Array.isArray(tunnelsRes.history) ? tunnelsRes.history : [];
+      bridgeState.tunnelStats = (tunnelsRes.stats && typeof tunnelsRes.stats === 'object')
+        ? tunnelsRes.stats
+        : {
+            running: bridgeState.tunnels.filter((t) => t.status !== 'expiring').length,
+            expiring: bridgeState.tunnels.filter((t) => t.status === 'expiring').length,
+            expired: bridgeState.tunnelHistory.filter((t) => t.status === 'expired').length,
+            stopped: bridgeState.tunnelHistory.filter((t) => t.status !== 'expired').length,
+            active: bridgeState.tunnels.length,
+            total: bridgeState.tunnels.length + bridgeState.tunnelHistory.length,
+          };
+      bridgeState.tunnelCacheUpdatedAt = Date.now();
+      saveRaw(
+        STORAGE_KEYS.bridgeTunnelCache,
+        {
+          updatedAt: bridgeState.tunnelCacheUpdatedAt,
+          hostname: bridgeState.hostname,
+          port: found.port,
+          stats: bridgeState.tunnelStats,
+          tunnels: bridgeState.tunnels.map((t) => ({ ...t, prompt: '' })),
+          history: bridgeState.tunnelHistory.slice(0, 20),
+        },
+        false
+      );
       bridgeState.skills = Array.isArray(skillsRes.skills) ? skillsRes.skills : [];
       bridgeState.projects = Array.isArray(projRes.projects) ? projRes.projects : [];
       bridgeState.sshHosts = Array.isArray(sshRes.hosts) ? sshRes.hosts : [];
       bridgeState.skillsFetchedAt = Date.now();
       bridgeState.status = 'ok';
-      bridgeState.statusText = `已连接 :${found.port} · ${bridgeState.skills.length} skills · ${bridgeState.projects.length} 目录 · ${bridgeState.sshHosts.length} SSH`;
-      bLog('INFO', 'bridge', `connected 127.0.0.1:${found.port} host=${bridgeState.hostname} tunnels=${bridgeState.tunnels.length} skills=${bridgeState.skills.length} projects=${bridgeState.projects.length}`);
-      if (!silent) showToast(`已连接 127.0.0.1:${found.port}（${bridgeState.skills.length} 个反重力技能）`);
+      bridgeState.statusText = `已连接 :${found.port} · ${bridgeState.tunnels.length} 隧道 · ${bridgeState.skills.length} skills`;
+      bLog('INFO', 'bridge', `connected 127.0.0.1:${found.port} host=${bridgeState.hostname} tunnels=${bridgeState.tunnels.length} history=${bridgeState.tunnelHistory.length} skills=${bridgeState.skills.length} projects=${bridgeState.projects.length}`);
+      if (!silent) showToast(`已连接 127.0.0.1:${found.port}（${bridgeState.tunnels.length} 隧道 · ${bridgeState.skills.length} skills）`);
     } catch (err) {
       bridgeState.status = 'err';
       bridgeState.statusText = err && err.message ? err.message : '连接失败';
@@ -7224,7 +7343,14 @@
     }
     renderBridgePanel();
     syncModelBridgePill();
-    if (state.activeTab === 'spaces') {
+    syncFloatingComposerFab();
+    if (ui && ui.tabTunnelsCount) {
+      ui.tabTunnelsCount.textContent = String(bridgeState.tunnels.length);
+      ui.tabTunnelsCount.hidden = bridgeState.tunnels.length === 0;
+    }
+    if (state.activeTab === 'tunnels') {
+      renderTunnelsTab();
+    } else if (state.activeTab === 'spaces') {
       lastStructureSig = '';
       renderSpacesContent();
     }
@@ -7354,7 +7480,6 @@
 
   async function applyQuickPopupItem(item, { shiftKey = false } = {}) {
     const trigger = bridgeState.popupTrigger;
-    const isBc = Boolean(ui && ui.bcTextarea && bridgeState.popupEditor === ui.bcTextarea);
     closeQuickPopup();
     if (!item) return;
 
@@ -7390,13 +7515,6 @@
         }
         return;
       }
-      if (isBc) {
-        insertTextIntoComposer('', { replaceTrigger: '#' });
-        bridgeState.bcSelectedFolder = { cwd: item.cwd, hostName: item.hostName || bridgeState.hostname || '本机', isRemoteSsh: Boolean(item.isRemoteSsh) };
-        renderBetterComposer();
-        showToast(`已选中项目 #${item.name}`);
-        return;
-      }
       if (item.isRemoteSsh) {
         insertTextIntoComposer(`请在 SSH 主机 ${item.hostName} 的目录 \`${item.cwd}\` 中处理以下任务：`, { replaceTrigger: '#' });
         return;
@@ -7407,15 +7525,6 @@
 
     if (item.builtin === 'tunnel') {
       await connectFolderAndInsert({ cwd: bridgeState.cwd }, { replaceTrigger: '/', preferReuse: !shiftKey });
-      return;
-    }
-    if (isBc && !shiftKey) {
-      insertTextIntoComposer('', { replaceTrigger: '/' });
-      if (!bridgeState.bcSelectedSkills.includes(item.name)) {
-        bridgeState.bcSelectedSkills.push(item.name);
-      }
-      renderBetterComposer();
-      showToast(`已挂载技能 /${item.name}`);
       return;
     }
     if (shiftKey) {
@@ -7595,12 +7704,6 @@
     window.addEventListener(
       'keydown',
       (e) => {
-        if (bridgeState.enabled && bridgeState.betterComposerEnabled && matchesShortcut(e, bridgeState.bcShortcut)) {
-          e.preventDefault();
-          e.stopPropagation();
-          toggleBetterComposerOpen();
-          return;
-        }
         if (!bridgeState.enabled) return;
         if (e.key === '#' || e.key === '/' || e.key === '＃' || e.key === '／') {
           window.setTimeout(() => {
@@ -7880,269 +7983,254 @@
     }
   }
 
+  async function copySkillPrompt(skillName, { inline = false } = {}) {
+    if (!skillName) return;
+    let promptText = `请使用主机反重力技能 \`${skillName}\`（先调用 read_skill({name: "${skillName}"}) 读取完整指令并按流程执行）`;
+    if (inline) {
+      try {
+        const res = await bridgeRequest('GET', `/skills/${encodeURIComponent(skillName)}`);
+        if (res && res.skill && res.skill.content) {
+          promptText = `# Antigravity Skill: ${res.skill.name}
+
+${res.skill.content}`;
+        }
+      } catch (err) {
+        showToast(err && err.message ? err.message : '读取 Skill 失败，已改用引用提示词');
+      }
+    }
+    copyBridgeTextToClipboard(promptText);
+    insertTextIntoComposer(promptText, { replaceTrigger: '', targetOfficial: true });
+    showToast(inline ? `已复制 /${skillName} 完整内容到剪贴板` : `已复制 /${skillName} 提示词到剪贴板`);
+  }
+
+  function renderFloatingFabList() {
+    if (!ui || !ui.bcFabList) return;
+    const tab = bridgeState.fabTab || 'projects';
+    const q = String(bridgeState.fabQuery || '').trim().toLowerCase();
+
+    ui.bcFabTabProjects.setAttribute('data-active', String(tab === 'projects'));
+    ui.bcFabTabSkills.setAttribute('data-active', String(tab === 'skills'));
+    ui.bcFabTabTunnels.setAttribute('data-active', String(tab === 'tunnels'));
+    ui.bcFabTabSkills.textContent = `Skills (${bridgeState.skills.length})`;
+    ui.bcFabTabTunnels.textContent = `隧道 (${bridgeState.tunnels.length})`;
+
+    ui.bcFabList.textContent = '';
+
+    if (tab === 'projects') {
+      const activeCwds = new Set(bridgeState.tunnels.map((t) => t && t.cwd).filter(Boolean));
+      const favSet = new Set(bridgeState.favFolders);
+
+      // Quick custom path add when user types /path or ~/path
+      const rawQ = String(bridgeState.fabQuery || '').trim();
+      if (rawQ.startsWith('/') || rawQ.startsWith('~/')) {
+        const addRow = el('div', 'bc-fab-row');
+        const left = el('div', 'bc-fab-row-left');
+        left.appendChild(el('span', 'bc-fab-name', `+ 连接并复制 ${rawQ}`));
+        left.appendChild(el('span', 'bc-fab-sub', '点击建立隧道并复制提示词，点 ★ 收藏'));
+        const star = el('button', 'bc-fab-star', favSet.has(rawQ) ? '★' : '☆');
+        star.type = 'button';
+        star.setAttribute('data-fav', String(favSet.has(rawQ)));
+        star.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          toggleFavoriteFolder(rawQ);
+        });
+        addRow.appendChild(left);
+        addRow.appendChild(star);
+        addRow.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          connectFolderAndInsert({ cwd: rawQ, hostName: bridgeState.hostname || '本机' }, { preferReuse: true });
+        });
+        ui.bcFabList.appendChild(addRow);
+      }
+
+      const mkFolderRow = (dir, isFav) => {
+        const row = el('div', 'bc-fab-row');
+        const name = dir.split('/').filter(Boolean).pop() || dir;
+        const isOnline = activeCwds.has(dir);
+        row.title = `点击连接 #${name} 并复制提示词：${dir}`;
+        const left = el('div', 'bc-fab-row-left');
+        const topLine = el('div', 'bc-fab-row-top');
+        if (isOnline) topLine.appendChild(el('span', 'bc-fab-tag is-on', '在线'));
+        topLine.appendChild(el('span', 'bc-fab-name', `#${name}`));
+        left.appendChild(topLine);
+        left.appendChild(el('span', 'bc-fab-sub', dir));
+
+        const star = el('button', 'bc-fab-star', isFav ? '★' : '☆');
+        star.type = 'button';
+        star.title = isFav ? '取消收藏' : '收藏到常用文件夹';
+        star.setAttribute('data-fav', String(isFav));
+        star.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          toggleFavoriteFolder(dir);
+        });
+
+        row.appendChild(left);
+        row.appendChild(star);
+        row.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          connectFolderAndInsert({ cwd: dir, hostName: bridgeState.hostname || '本机' }, { preferReuse: true });
+        });
+        return row;
+      };
+
+      const favFiltered = bridgeState.favFolders.filter((d) => !q || d.toLowerCase().includes(q));
+      if (favFiltered.length > 0) {
+        ui.bcFabList.appendChild(el('div', 'bc-fab-sec', `★ 常用文件夹 (${favFiltered.length})`));
+        for (const d of favFiltered) ui.bcFabList.appendChild(mkFolderRow(d, true));
+      }
+
+      const projFiltered = bridgeState.projects.filter((d) => !favSet.has(d) && (!q || d.toLowerCase().includes(q)));
+      if (projFiltered.length > 0) {
+        ui.bcFabList.appendChild(el('div', 'bc-fab-sec', `本机项目目录 (${projFiltered.length})`));
+        for (const d of projFiltered.slice(0, 20)) ui.bcFabList.appendChild(mkFolderRow(d, false));
+      }
+
+      const sshFiltered = bridgeState.sshHosts.filter(
+        (h) => !q || String(h.alias || '').toLowerCase().includes(q) || String(h.hostName || '').toLowerCase().includes(q)
+      );
+      if (sshFiltered.length > 0) {
+        ui.bcFabList.appendChild(el('div', 'bc-fab-sec', `SSH 主机 (${sshFiltered.length})`));
+        for (const h of sshFiltered.slice(0, 10)) {
+          const row = el('div', 'bc-fab-row');
+          const left = el('div', 'bc-fab-row-left');
+          left.appendChild(el('span', 'bc-fab-name', `SSH: ${h.alias}`));
+          left.appendChild(el('span', 'bc-fab-sub', h.hostName || h.alias));
+          row.appendChild(left);
+          row.appendChild(el('span', 'bridge-hint', '复制'));
+          row.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const txt = `请在 SSH 主机 ${h.alias}${h.hostName ? ` (${h.hostName})` : ''} 上协助处理任务。`;
+            copyBridgeTextToClipboard(txt);
+            insertTextIntoComposer(txt, { replaceTrigger: '', targetOfficial: true });
+            showToast(`已复制 SSH:${h.alias} 提示词到剪贴板`);
+          });
+          ui.bcFabList.appendChild(row);
+        }
+      }
+
+      if (!ui.bcFabList.firstChild) {
+        ui.bcFabList.appendChild(
+          el('div', 'bridge-hint', bridgeState.status === 'ok' ? '无匹配目录，可输入 /路径 或 ~/路径 直接连接并收藏。' : '本机 Bridge 未连接，可输入 /路径 收藏或前往设置刷新。')
+        );
+      }
+      return;
+    }
+
+    if (tab === 'skills') {
+      const matched = bridgeState.skills.filter(
+        (s) => !q || String(s.name || '').toLowerCase().includes(q) || String(s.description || '').toLowerCase().includes(q)
+      );
+      if (matched.length === 0) {
+        ui.bcFabList.appendChild(
+          el('div', 'bridge-hint', bridgeState.status === 'ok' ? '未找到匹配的 Antigravity Skill' : '本机 Bridge 未连接，无法获取反重力 Skills')
+        );
+        return;
+      }
+      for (const s of matched) {
+        const row = el('div', 'bc-fab-row');
+        row.title = '点击复制引用提示词 · Shift+点击复制完整 SKILL.md';
+        const left = el('div', 'bc-fab-row-left');
+        const topLine = el('div', 'bc-fab-row-top');
+        topLine.appendChild(el('span', 'bc-fab-name', `/${s.name}`));
+        if (s.scope) topLine.appendChild(el('span', 'bc-fab-tag is-muted', s.scope));
+        left.appendChild(topLine);
+        if (s.description) left.appendChild(el('span', 'bc-fab-sub', s.description));
+        row.appendChild(left);
+        row.appendChild(el('span', 'bridge-hint', '复制'));
+        row.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          copySkillPrompt(s.name, { inline: Boolean(ev.shiftKey) });
+        });
+        ui.bcFabList.appendChild(row);
+      }
+      return;
+    }
+
+    // tab === 'tunnels'
+    const isOffline = bridgeState.status !== 'ok';
+    const allItems = [
+      ...bridgeState.tunnels.map((t) => ({ item: t, isHistory: false })),
+      ...bridgeState.tunnelHistory.slice(0, 8).map((h) => ({ item: h, isHistory: true })),
+    ].filter(({ item }) => !q || String(item.cwd || '').toLowerCase().includes(q) || String(item.tunnelId || '').toLowerCase().includes(q));
+
+    if (allItems.length === 0) {
+      ui.bcFabList.appendChild(el('div', 'bridge-hint', '暂无隧道记录，可在「项目 & 常用」点击目录一键拉起。'));
+      return;
+    }
+    for (const { item, isHistory } of allItems) {
+      const row = el('div', 'bc-fab-row');
+      const folder = String(item.cwd || '').split('/').filter(Boolean).pop() || item.cwd;
+      const stMeta = getTunnelStatusMeta(item.status || (isHistory ? 'stopped' : 'running'), { isCachedOffline: isOffline });
+      const left = el('div', 'bc-fab-row-left');
+      const topLine = el('div', 'bc-fab-row-top');
+      topLine.appendChild(el('span', `bc-fab-tag ${stMeta.cls}`, stMeta.text));
+      topLine.appendChild(el('span', 'bc-fab-name', `#${folder}`));
+      left.appendChild(topLine);
+      left.appendChild(el('span', 'bc-fab-sub', `${item.tunnelId || '-'} · ${formatTunnelRemaining(item, { isCachedOffline: isOffline })}`));
+      row.appendChild(left);
+      row.appendChild(el('span', 'bridge-hint', !isHistory && item.prompt && !isOffline ? '复制' : '重连'));
+      row.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (!isHistory && item.prompt && !isOffline) {
+          copyBridgeTextToClipboard(item.prompt);
+          insertTextIntoComposer(item.prompt, { replaceTrigger: '', targetOfficial: true });
+          showToast(`已复制隧道 ${item.tunnelId} 提示词到剪贴板`);
+        } else if (item.cwd) {
+          connectFolderAndInsert({ cwd: item.cwd, hostName: bridgeState.hostname || '本机' }, { preferReuse: true });
+        }
+      });
+      ui.bcFabList.appendChild(row);
+    }
+  }
+
   function syncFloatingComposerFab() {
     if (!ui || !ui.bcFabWrap) return;
-    const show = bridgeState.enabled && bridgeState.betterComposerEnabled;
+    const show = bridgeState.enabled;
     ui.bcFabWrap.hidden = !show;
     if (!show) return;
 
     const composer = findOfficialComposerBox();
     const rect = composer ? composer.getBoundingClientRect() : null;
+    const popWidth = 340;
     if (rect && rect.width > 0 && rect.height > 0) {
-      const rightSpace = window.innerWidth - rect.right;
-      const rightPx = rightSpace >= 64 ? Math.max(14, rightSpace - 36) : 14;
-      const bottomPx = Math.max(20, window.innerHeight - rect.bottom + Math.max(6, (rect.height - 60) / 2));
-      ui.bcFabWrap.style.right = `${Math.round(rightPx)}px`;
-      ui.bcFabWrap.style.bottom = `${Math.round(bottomPx)}px`;
+      const leftAnchor = Math.round(rect.right + 10);
+      const canOpenRight = leftAnchor + 24 + popWidth <= window.innerWidth - 8;
+      const bottomPx = Math.max(20, Math.round(window.innerHeight - rect.bottom + Math.max(4, (rect.height - 58) / 2)));
+      if (canOpenRight) {
+        ui.bcFabWrap.setAttribute('data-dir', 'right');
+        ui.bcFabWrap.style.left = `${Math.min(leftAnchor, window.innerWidth - 36)}px`;
+        ui.bcFabWrap.style.right = 'auto';
+      } else {
+        ui.bcFabWrap.setAttribute('data-dir', 'left');
+        ui.bcFabWrap.style.left = 'auto';
+        ui.bcFabWrap.style.right = '14px';
+      }
+      ui.bcFabWrap.style.bottom = `${bottomPx}px`;
     } else {
+      ui.bcFabWrap.setAttribute('data-dir', 'left');
+      ui.bcFabWrap.style.left = 'auto';
       ui.bcFabWrap.style.right = '16px';
       ui.bcFabWrap.style.bottom = '28px';
-    }
-
-    const ck = getCurrentConvKey();
-    const convList = getConvBindingsList(ck);
-    const activeByCwd = new Map();
-    for (const t of bridgeState.tunnels) {
-      if (t && t.cwd) activeByCwd.set(t.cwd, t);
-    }
-
-    let onlineCount = 0;
-    for (const b of convList) {
-      if (activeByCwd.has(b.cwd)) onlineCount += 1;
     }
 
     let fabState = 'idle';
     if (bridgeState.status === 'err') {
       fabState = 'offline';
-    } else if (convList.length > 0) {
-      fabState = onlineCount > 0 ? 'online' : 'offline';
+    } else if (bridgeState.tunnels.some((t) => t.status === 'expiring')) {
+      fabState = 'expiring';
     } else if (bridgeState.tunnels.length > 0) {
       fabState = 'online';
     }
 
     ui.bcFabDot.setAttribute('data-state', fabState);
     if (ui.bcFabBar) ui.bcFabBar.setAttribute('data-state', fabState);
-    ui.bcFab.title = `悬停查看所有隧道并点击重连 · 长按打开强化输入框（${bridgeState.bcShortcut}）`;
+    ui.bcFab.title = '悬停向右展开：搜索项目目录、常用文件夹、反重力 Skills 与隧道（点击复制提示词）';
 
-    // Render hover popover with all bound + running tunnels
-    ui.bcFabPop.setAttribute('data-open', String(Boolean(bridgeState.bcFabHover)));
-    if (!bridgeState.bcFabHover) return;
-
-    ui.bcFabPopShortcut.textContent = bridgeState.bcShortcut;
-    ui.bcFabList.textContent = '';
-
-    const seenCwds = new Set();
-    const itemsToShow = [];
-    for (const b of convList) {
-      if (!b || !b.cwd || seenCwds.has(b.cwd)) continue;
-      seenCwds.add(b.cwd);
-      itemsToShow.push({ binding: b, active: activeByCwd.get(b.cwd) || null });
-    }
-    for (const t of bridgeState.tunnels) {
-      if (!t || !t.cwd || seenCwds.has(t.cwd)) continue;
-      seenCwds.add(t.cwd);
-      itemsToShow.push({
-        binding: {
-          cwd: t.cwd,
-          hostName: bridgeState.hostname || '本机',
-          startPort: bridgeState.startPort,
-          portSpan: bridgeState.portSpan,
-          port: bridgeState.activePort,
-        },
-        active: t,
-      });
-    }
-
-    if (itemsToShow.length === 0) {
-      const empty = el(
-        'div',
-        'bridge-hint',
-        bridgeState.status === 'ok'
-          ? '暂无连接中的隧道，长按悬浮条打开强化框并用 # 选择目录。'
-          : '本机 Bridge 未连接（请在设置中刷新重扫端口）。'
-      );
-      ui.bcFabList.appendChild(empty);
-    } else {
-      for (const { binding, active } of itemsToShow) {
-        const row = el('div', 'bc-fab-row');
-        row.title = `点击${active ? '填入/复用' : '重连'} ${binding.cwd}`;
-        const left = el('div', 'bc-fab-row-left');
-        const folder = binding.cwd.split('/').filter(Boolean).pop() || binding.cwd;
-        const tag = el('span', `bc-fab-tag ${active ? 'is-on' : 'is-off'}`, active ? '在线' : '离线');
-        const nameEl = el('span', 'bc-fab-name', `#${folder}`);
-        left.appendChild(tag);
-        left.appendChild(nameEl);
-
-        const actionTag = el('span', 'bridge-hint', active ? '填入 ↵' : '重连 ↻');
-        row.appendChild(left);
-        row.appendChild(actionTag);
-        row.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          bridgeState.bcFabHover = false;
-          syncFloatingComposerFab();
-          connectFolderAndInsert(binding, { preferReuse: Boolean(active) });
-        });
-        ui.bcFabList.appendChild(row);
-      }
-    }
-  }
-
-  function toggleBetterComposerEnabled() {
-    bridgeState.betterComposerEnabled = !bridgeState.betterComposerEnabled;
-    saveRaw(STORAGE_KEYS.betterComposerEnabled, bridgeState.betterComposerEnabled, false);
-    if (!bridgeState.betterComposerEnabled) {
-      bridgeState.bcOpen = false;
-    } else {
-      bridgeState.bcOpen = true;
-    }
-    renderBridgePanel();
-    renderBetterComposer();
-    syncModelBridgePill();
-  }
-
-  function toggleBetterComposerOpen() {
-    bridgeState.bcOpen = !bridgeState.bcOpen;
-    renderBetterComposer();
-    if (bridgeState.bcOpen && ui && ui.bcTextarea) {
-      ui.bcTextarea.focus();
-    }
-  }
-
-  function positionBetterComposer() {
-    if (!ui || !ui.bcDock) return;
-    const composer = findOfficialComposerBox();
-    const rect = composer ? composer.getBoundingClientRect() : null;
-    const topPx = 64;
-    if (rect && rect.width >= 240) {
-      const widthPx = Math.min(Math.max(360, rect.width), window.innerWidth - 32);
-      const rawLeft = rect.left + (rect.width - widthPx) / 2;
-      const leftPx = Math.max(16, Math.min(rawLeft, window.innerWidth - widthPx - 16));
-      const maxH = Math.max(200, Math.min(window.innerHeight * 0.46, Math.max(240, rect.top - topPx - 24)));
-      ui.bcDock.style.top = `${topPx}px`;
-      ui.bcDock.style.bottom = 'auto';
-      ui.bcDock.style.left = `${Math.round(leftPx)}px`;
-      ui.bcDock.style.width = `${Math.round(widthPx)}px`;
-      ui.bcDock.style.maxHeight = `${Math.round(maxH)}px`;
-    } else {
-      const widthPx = Math.min(740, window.innerWidth - 32);
-      const leftPx = Math.max(16, (window.innerWidth - widthPx) / 2);
-      ui.bcDock.style.top = `${topPx}px`;
-      ui.bcDock.style.bottom = 'auto';
-      ui.bcDock.style.left = `${Math.round(leftPx)}px`;
-      ui.bcDock.style.width = `${Math.round(widthPx)}px`;
-      ui.bcDock.style.maxHeight = '46vh';
-    }
-  }
-
-  function renderBetterComposer() {
-    if (!ui || !ui.bcDock) return;
-    const show = bridgeState.enabled && bridgeState.betterComposerEnabled && bridgeState.bcOpen;
-    if (show) positionBetterComposer();
-    ui.bcDock.setAttribute('data-open', String(Boolean(show)));
-    if (!show) return;
-
-    ui.bcChips.textContent = '';
-    if (bridgeState.bcSelectedFolder) {
-      const f = bridgeState.bcSelectedFolder;
-      const base = f.cwd.split('/').filter(Boolean).pop() || f.cwd;
-      const chip = el('span', 'bc-chip kind-folder', `📁 #${base} (${f.hostName})`);
-      chip.title = f.cwd;
-      const x = el('button', 'bc-chip-x', '×');
-      x.type = 'button';
-      x.addEventListener('click', () => {
-        bridgeState.bcSelectedFolder = null;
-        renderBetterComposer();
-      });
-      chip.appendChild(x);
-      ui.bcChips.appendChild(chip);
-    }
-    for (const sk of bridgeState.bcSelectedSkills) {
-      const chip = el('span', 'bc-chip kind-skill', `⚡ /${sk}`);
-      const x = el('button', 'bc-chip-x', '×');
-      x.type = 'button';
-      x.addEventListener('click', () => {
-        bridgeState.bcSelectedSkills = bridgeState.bcSelectedSkills.filter((s) => s !== sk);
-        renderBetterComposer();
-      });
-      chip.appendChild(x);
-      ui.bcChips.appendChild(chip);
-    }
-    if (!bridgeState.bcSelectedFolder && bridgeState.bcSelectedSkills.length === 0) {
-      ui.bcChips.appendChild(el('span', 'bc-hint', '敲 # 绑定项目/SSH · 敲 / 挂载反重力 Skill'));
-    }
-
-    const isPreview = bridgeState.bcTab === 'preview';
-    ui.bcTabEdit.setAttribute('data-active', String(!isPreview));
-    ui.bcTabPreview.setAttribute('data-active', String(isPreview));
-    ui.bcTextarea.hidden = isPreview;
-    ui.bcPreview.hidden = !isPreview;
-    if (isPreview) {
-      renderSafeMarkdown(ui.bcPreview, ui.bcTextarea.value || '（暂无内容）');
-    }
-  }
-
-  async function syncBetterComposerToOfficial() {
-    if (!ui || !ui.bcTextarea) return;
-    const userBody = String(ui.bcTextarea.value || '').trim();
-    const parts = [];
-
-    if (bridgeState.bcSelectedFolder) {
-      const f = bridgeState.bcSelectedFolder;
-      if (f.isRemoteSsh) {
-        parts.push(`请在 SSH 主机 ${f.hostName} 的目录 \`${f.cwd}\` 中协助处理任务。`);
-      } else {
-        try {
-          const found = await discoverBridgePort(bridgeState.startPort, bridgeState.portSpan, bridgeState.activePort);
-          let promptText = '';
-          const listRes = await rawLoopbackRequest(found.port, 'GET', '/tunnels');
-          const match = (listRes.tunnels || []).find((t) => t.cwd === f.cwd && t.prompt);
-          if (match) {
-            promptText = match.prompt;
-          } else {
-            const res = await rawLoopbackRequest(found.port, 'POST', '/tunnels/start', { cwd: f.cwd, ttl: '2h' }, 20000);
-            promptText = (res && res.tunnel && res.tunnel.prompt) || '';
-          }
-          if (promptText) {
-            parts.push(promptText);
-            const ck = getCurrentConvKey();
-            if (ck) {
-              saveConvBinding(ck, {
-                hostName: (found.health && found.health.hostname) || f.hostName,
-                startPort: bridgeState.startPort,
-                portSpan: bridgeState.portSpan,
-                port: found.port,
-                cwd: f.cwd,
-                ttl: '2h',
-              });
-            }
-          }
-        } catch (err) {
-          showToast(err && err.message ? err.message : '拉起项目通道失败');
-        }
-      }
-    }
-
-    if (bridgeState.bcSelectedSkills.length > 0) {
-      const skillLines = bridgeState.bcSelectedSkills.map(
-        (sk) => `- 请使用主机反重力技能 \`${sk}\`（先调用 read_skill({name: "${sk}"}) 读取完整指令并按流程执行）`
-      );
-      parts.push(skillLines.join('\n'));
-    }
-
-    if (userBody) parts.push(userBody);
-    const finalText = parts.join('\n\n');
-    if (!finalText) {
-      showToast('请输入内容或先选择 #项目 / /skill');
-      return;
-    }
-
-    bridgeState.popupEditor = null;
-    copyBridgeTextToClipboard(finalText);
-    if (insertTextIntoComposer(finalText, { replaceTrigger: '', targetOfficial: true })) {
-      ui.bcTextarea.value = '';
-      bridgeState.bcOpen = false;
-      renderBetterComposer();
-      showToast('已填入 Gemini 官方输入框并复制到剪贴板');
+    const isOpen = Boolean(bridgeState.bcFabHover);
+    ui.bcFabWrap.setAttribute('data-open', String(isOpen));
+    ui.bcFabPop.setAttribute('data-open', String(isOpen));
+    if (isOpen) {
+      renderFloatingFabList();
     }
   }
 
@@ -8151,12 +8239,15 @@
     saveRaw(STORAGE_KEYS.bridgeEnabled, bridgeState.enabled, false);
     if (!bridgeState.enabled) {
       closeQuickPopup();
+      if (state.activeTab === 'tunnels') state.activeTab = 'spaces';
     } else {
       refreshBridgeData({ silent: true });
     }
     renderBridgePanel();
     syncModelBridgePill();
-    showToast(bridgeState.enabled ? '已启用本机桥接（免 Token 自动端口扫描，支持 # 与 /）' : '已关闭本机桥接');
+    syncFloatingComposerFab();
+    renderDynamicUI();
+    showToast(bridgeState.enabled ? '已启用本机桥接（抽屉新增「隧道」页，输入框右侧新增悬浮快捷条）' : '已关闭本机桥接');
   }
 
   function renderBridgePanel() {
@@ -8192,18 +8283,7 @@
       ui.bridgeConvSlot.appendChild(card);
     }
 
-    ui.swBetterComposer.sw.setAttribute('aria-checked', String(bridgeState.betterComposerEnabled));
-    ui.bcShortcutField.hidden = !bridgeState.betterComposerEnabled;
-    if (document.activeElement !== ui.bcShortcutInput) ui.bcShortcutInput.value = bridgeState.bcShortcut;
     syncFloatingComposerFab();
-    ui.bridgeTunnelList.textContent = '';
-    if (bridgeState.tunnels.length === 0) {
-      ui.bridgeTunnelList.appendChild(el('div', 'bridge-hint', '暂无运行中的本机隧道'));
-    } else {
-      bridgeState.tunnels.forEach((t) => {
-        ui.bridgeTunnelList.appendChild(buildTunnelItemCard(t, { compact: false }));
-      });
-    }
   }
 
   function initDom() {
@@ -8324,8 +8404,9 @@
     restoreLastReloadNotice();
     bindNewChatClickListener();
     bindBridgeSlashListeners();
-    window.addEventListener('resize', () => { if (bridgeState.enabled) { syncFloatingComposerFab(); if (bridgeState.bcOpen) positionBetterComposer(); } });
-    window.setInterval(() => { if (bridgeState.enabled) { syncModelBridgePill(); syncFloatingComposerFab(); if (bridgeState.bcOpen) positionBetterComposer(); } }, 900);
+    window.addEventListener('resize', () => { if (bridgeState.enabled) { syncFloatingComposerFab(); } });
+    window.setInterval(() => { if (bridgeState.enabled) { syncModelBridgePill(); syncFloatingComposerFab(); if (state.drawerOpen && state.activeTab === 'tunnels') renderTunnelsTab(); } }, 1500);
+    window.setInterval(() => { if (bridgeState.enabled) { refreshBridgeData({ silent: true }); } }, 20000);
     if (bridgeState.enabled) { syncModelBridgePill(); refreshBridgeData({ silent: true }); }
     ensureCurrentConversationTracked();
     syncSidebarConversations();
