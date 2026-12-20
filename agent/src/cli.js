@@ -22,6 +22,7 @@ const {
 } = require('./config');
 const { CHUNK_SIZE, decodeFrame } = require('./frame');
 const { createHostOps } = require('./host-ops');
+const { collectAntigravitySkillsSummary } = require('./skills');
 const { createAgentHttpBridge } = require('./http-handler');
 const {
   formatDuration,
@@ -50,7 +51,7 @@ const hasPython3 =
   spawnSync('python3', ['--version'], { stdio: 'ignore' }).status === 0;
 const REPOSITORY_URL = 'https://github.com/zjsycwmrbig/ChatAgentBridge.git';
 
-const BOOLEAN_FLAGS = new Set(['help', 'daemon', 'background', 'no-copy', 'all', 'mcp']);
+const BOOLEAN_FLAGS = new Set(['help', 'daemon', 'background', 'no-copy', 'no-skills', 'all', 'mcp']);
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -234,6 +235,7 @@ function buildAgentPrompt(httpBase, token, context = {}, template = DEFAULT_PROM
   const mcpUrl = tunnelId ? `${httpBase}/t/${tunnelId}/mcp` : `${httpBase}/mcp`;
   const fileBaseUrl = tunnelId ? `${httpBase}/t/${tunnelId}/file` : `${httpBase}/file`;
   const rawSummary = typeof context.repoSummary === 'string' ? context.repoSummary.trim() : '';
+  const rawSkills = typeof context.antigravitySkills === 'string' ? context.antigravitySkills.trim() : '';
   const values = {
     relay: httpBase,
     mcpUrl,
@@ -248,6 +250,7 @@ function buildAgentPrompt(httpBase, token, context = {}, template = DEFAULT_PROM
     guideUrl: `${httpBase}/guide?token=${token}`,
     ttl: context.ttl || '',
     expiresAt: context.expiresAt || '',
+    antigravitySkills: rawSkills ? `\n${rawSkills}\n` : '',
     repoSummary: rawSummary ? `\n${rawSummary}\n` : '',
   };
   return String(template)
@@ -651,6 +654,11 @@ function startAgent(options = {}) {
   const shell = options.shell || getDefaultShell();
   const silent = Boolean(options.silent);
   const promptTemplate = options.promptTemplate || DEFAULT_PROMPT_TEMPLATE;
+  const skillsEnabled =
+    options.skillsEnabled !== undefined
+      ? Boolean(options.skillsEnabled)
+      : options.noSkills !== true && options.skills !== false && process.env.CHAT_AGENT_NO_SKILLS !== '1';
+  const skillsHomeDir = options.skillsHomeDir;
   const ttlMs =
     options.ttlMs !== undefined && options.ttlMs !== null && options.ttlMs !== ''
       ? parseDuration(options.ttlMs)
@@ -743,6 +751,8 @@ function startAgent(options = {}) {
           protocolVersion,
           ttlMs,
           expiresAt,
+          skillsEnabled,
+          skillsHomeDir,
         });
         httpBridge = createAgentHttpBridge({
           ws,
@@ -763,6 +773,9 @@ function startAgent(options = {}) {
             platform: `${process.platform}-${process.arch}`,
             ttl: ttlMs ? formatDuration(ttlMs) : '',
             expiresAt: expiresAt ? formatLocalTime(expiresAt) : '',
+            antigravitySkills: skillsEnabled
+              ? collectAntigravitySkillsSummary(baseCwd, { homeDir: skillsHomeDir })
+              : '',
             repoSummary: collectRepoSummary(baseCwd),
           },
           promptTemplate
@@ -930,7 +943,7 @@ function printUsage() {
   chat-agent invite --no-copy       只显示，不写入剪贴板
 
 可用变量:
-  {{relay}} {{mcpUrl}} {{fileBaseUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}} {{ttl}} {{expiresAt}} {{repoSummary}}
+  {{relay}} {{mcpUrl}} {{fileBaseUrl}} {{tunnelId}} {{token}} {{authHeader}} {{mcpConfigJson}} {{cwd}} {{hostname}} {{platform}} {{guideUrl}} {{ttl}} {{expiresAt}} {{antigravitySkills}} {{repoSummary}}
 
 其他:
   chat-agent config                 查看非敏感配置
@@ -939,6 +952,7 @@ function printUsage() {
   chat-agent --cwd <目录>           指定共享工作目录
   chat-agent --clipboard <模式>     剪贴板模式: auto（默认）/ osc52 / local
   chat-agent --no-copy              不自动复制接入提示词
+  chat-agent --no-skills            关闭主机反重力 Skills 注入与只读工具
 
 环境变量:
   CHAT_AGENT_RELAY                  覆盖中转节点地址
@@ -1220,6 +1234,7 @@ function runInternalDaemon() {
   const shell = process.env.CHAT_AGENT_DAEMON_SHELL || undefined;
   const rawTtlMs = process.env.CHAT_AGENT_DAEMON_TTL_MS;
   const ttlMs = rawTtlMs ? Number(rawTtlMs) : null;
+  const skillsEnabled = process.env.CHAT_AGENT_DAEMON_NO_SKILLS !== '1';
   const logFile = process.env.CHAT_AGENT_DAEMON_LOG_FILE || '';
   const promptInfo = readPromptTemplate();
 
@@ -1427,6 +1442,7 @@ if (require.main === module) {
     }
 
     const shouldCopy = args['no-copy'] !== 'true' && args.copy !== 'false';
+    const skillsEnabled = args['no-skills'] !== 'true' && args.skills !== 'false' && process.env.CHAT_AGENT_NO_SKILLS !== '1';
 
     if (isDaemon) {
       spawnDaemonAgent({
@@ -1436,6 +1452,7 @@ if (require.main === module) {
         cwd: args.cwd,
         shell: args.shell,
         ttlMs,
+        skillsEnabled,
       })
         .then((info) => {
           const clipboardResult = shouldCopy
@@ -1493,6 +1510,7 @@ if (require.main === module) {
         shell: args.shell,
         ttlMs,
         promptTemplate: promptInfo.template,
+        skillsEnabled,
         silent: true,
         onExpire: () => {
           if (shuttingDown) return;
@@ -1613,6 +1631,7 @@ module.exports = {
   buildInvitePrompt,
   buildMcpClientConfig,
   buildOsc52Sequence,
+  collectAntigravitySkillsSummary,
   collectRepoSummary,
   copyTextToClipboard,
   copyToClipboard,

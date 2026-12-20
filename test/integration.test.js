@@ -221,7 +221,7 @@ async function run() {
     assert.strictEqual(list2026.cacheScope, 'private');
     assert.deepStrictEqual(
       list2026.tools.map((t) => t.name),
-      ['host_info', 'read_file', 'run_command', 'write_file']
+      ['host_info', 'read_file', 'run_command', 'write_file', 'list_skills', 'read_skill']
     );
 
     // Header mismatch (-32020)
@@ -381,7 +381,7 @@ async function run() {
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.headers['content-encoding'], 'gzip');
     const unzipped = JSON.parse(zlib.gunzipSync(res.body).toString('utf8'));
-    assert.strictEqual(unzipped.result.tools.length, 4);
+    assert.strictEqual(unzipped.result.tools.length, 6);
     console.log('[PASS] 12. End-to-end gzip compression passthrough');
 
     // 13. Multi-chunk binary streaming PUT /file & GET /file + binary detection in MCP read_file
@@ -700,7 +700,193 @@ async function run() {
       fs.rmSync(daemonConfigDir, { recursive: true, force: true });
     }
 
-    console.log('\nAll 22 integration tests passed!');
+
+    // 23. Antigravity-only skills discovery, prompt injection, list_skills/read_skill & --no-skills
+    const skillHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cab-skill-home-'));
+    const skillWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cab-skill-work-'));
+    let skillAgent = null;
+    let noSkillAgent = null;
+    try {
+      // Stop existing agents to free up MAX_TUNNELS=2 slots
+      if (agentA) {
+        await agentA.stop();
+        agentA = null;
+      }
+      if (agentB) {
+        await agentB.stop();
+        agentB = null;
+      }
+
+      // Global Antigravity skill with YAML folded multiline description + resource file
+      const globalSkillDir = path.join(skillHomeDir, '.gemini', 'config', 'skills', 'feishu-notify');
+      fs.mkdirSync(path.join(globalSkillDir, 'scripts'), { recursive: true });
+      fs.writeFileSync(
+        path.join(globalSkillDir, 'SKILL.md'),
+        [
+          '---',
+          'name: feishu-notify',
+          'description: >-',
+          '  Send Feishu webhook notifications',
+          '  for task status updates.',
+          '---',
+          '# Feishu Notify',
+          'Body line 1',
+        ].join('\n')
+      );
+      fs.writeFileSync(path.join(globalSkillDir, 'scripts', 'send.sh'), '#!/bin/sh\necho ok\n');
+
+      // Global skill that will be overridden by workspace skill of the same name
+      const overriddenGlobalDir = path.join(skillHomeDir, '.gemini', 'config', 'skills', 'shared-skill');
+      fs.mkdirSync(overriddenGlobalDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(overriddenGlobalDir, 'SKILL.md'),
+        '---\nname: shared-skill\ndescription: Global version\n---\nGLOBAL BODY\n'
+      );
+
+      // Workspace skill overrides global skill
+      const wsSkillDir = path.join(skillWorkDir, '.agents', 'skills', 'shared-skill');
+      fs.mkdirSync(wsSkillDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(wsSkillDir, 'SKILL.md'),
+        '---\nname: shared-skill\ndescription: Workspace override version\n---\nWORKSPACE BODY\n'
+      );
+
+      // Skill with disable-model-invocation: true (omitted from auto prompt summary)
+      const manualSkillDir = path.join(skillHomeDir, '.gemini', 'config', 'skills', 'manual-only');
+      fs.mkdirSync(manualSkillDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(manualSkillDir, 'SKILL.md'),
+        '---\nname: manual-only\ndescription: Manual only skill\ndisable-model-invocation: true\n---\nMANUAL\n'
+      );
+
+      // Non-Antigravity and builtin directories that MUST be ignored
+      for (const ignoredDir of [
+        path.join(skillHomeDir, '.claude', 'skills', 'claude-only'),
+        path.join(skillHomeDir, '.codex', 'skills', 'codex-only'),
+        path.join(skillHomeDir, '.gemini', 'antigravity', 'builtin', 'skills', 'native_swarm'),
+      ]) {
+        fs.mkdirSync(ignoredDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(ignoredDir, 'SKILL.md'),
+          `---\nname: ${path.basename(ignoredDir)}\ndescription: Should be ignored\n---\nIGNORED\n`
+        );
+      }
+
+      skillAgent = startAgent({
+        relay: baseUrl,
+        key: 'test-register-secret',
+        cwd: skillWorkDir,
+        skillsHomeDir: skillHomeDir,
+        silent: true,
+      });
+      const skillInfo = await skillAgent.ready;
+
+      assert.ok(skillInfo.prompt.includes('主机反重力 Skills'));
+      assert.ok(skillInfo.prompt.includes('[workspace] shared-skill: Workspace override version'));
+      assert.ok(skillInfo.prompt.includes('[global] feishu-notify: Send Feishu webhook notifications for task status updates.'));
+      assert.ok(!skillInfo.prompt.includes('manual-only'));
+      assert.ok(!skillInfo.prompt.includes('claude-only'));
+      assert.ok(!skillInfo.prompt.includes('codex-only'));
+      assert.ok(!skillInfo.prompt.includes('native_swarm'));
+
+      // list_skills
+      res = await mcpCall(
+        skillInfo.mcpUrl,
+        skillInfo.token,
+        { jsonrpc: '2.0', id: 230, method: 'tools/call', params: { name: 'list_skills', arguments: {} } },
+        { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'list_skills' }
+      );
+      assert.strictEqual(res.status, 200);
+      const listSkillsOut = JSON.parse(res.body.toString()).result.structuredContent;
+      assert.strictEqual(listSkillsOut.enabled, true);
+      assert.deepStrictEqual(
+        listSkillsOut.skills.map((s) => `${s.scope}:${s.name}`),
+        ['workspace:shared-skill', 'global:feishu-notify', 'global:manual-only']
+      );
+
+      // read_skill (SKILL.md)
+      res = await mcpCall(
+        skillInfo.mcpUrl,
+        skillInfo.token,
+        { jsonrpc: '2.0', id: 231, method: 'tools/call', params: { name: 'read_skill', arguments: { name: 'shared-skill' } } },
+        { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'read_skill' }
+      );
+      const readShared = JSON.parse(res.body.toString()).result;
+      assert.strictEqual(readShared.isError, false);
+      assert.ok(readShared.structuredContent.content.includes('WORKSPACE BODY'));
+
+      // read_skill (resource file)
+      res = await mcpCall(
+        skillInfo.mcpUrl,
+        skillInfo.token,
+        {
+          jsonrpc: '2.0',
+          id: 232,
+          method: 'tools/call',
+          params: { name: 'read_skill', arguments: { name: 'feishu-notify', file: 'scripts/send.sh' } },
+        },
+        { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'read_skill' }
+      );
+      const readResFile = JSON.parse(res.body.toString()).result;
+      assert.strictEqual(readResFile.isError, false);
+      assert.ok(readResFile.structuredContent.content.includes('echo ok'));
+
+      // read_skill path traversal blocked
+      res = await mcpCall(
+        skillInfo.mcpUrl,
+        skillInfo.token,
+        {
+          jsonrpc: '2.0',
+          id: 233,
+          method: 'tools/call',
+          params: { name: 'read_skill', arguments: { name: 'feishu-notify', file: '../../config.json' } },
+        },
+        { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'read_skill' }
+      );
+      const traversalRes = JSON.parse(res.body.toString()).result;
+      assert.strictEqual(traversalRes.isError, true);
+      assert.strictEqual(traversalRes.structuredContent.code, 'EACCES');
+
+      // --no-skills disables prompt injection and hides skill MCP tools
+      noSkillAgent = startAgent({
+        relay: baseUrl,
+        key: 'test-register-secret',
+        cwd: skillWorkDir,
+        skillsHomeDir: skillHomeDir,
+        skillsEnabled: false,
+        silent: true,
+      });
+      const noSkillInfo = await noSkillAgent.ready;
+      assert.ok(!noSkillInfo.prompt.includes('主机反重力 Skills'));
+
+      res = await mcpCall(
+        noSkillInfo.mcpUrl,
+        noSkillInfo.token,
+        { jsonrpc: '2.0', id: 234, method: 'tools/list', params: {} },
+        { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list' }
+      );
+      assert.deepStrictEqual(
+        JSON.parse(res.body.toString()).result.tools.map((t) => t.name),
+        ['host_info', 'read_file', 'run_command', 'write_file']
+      );
+
+      res = await mcpCall(
+        noSkillInfo.mcpUrl,
+        noSkillInfo.token,
+        { jsonrpc: '2.0', id: 235, method: 'tools/call', params: { name: 'list_skills', arguments: {} } },
+        { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'list_skills' }
+      );
+      assert.strictEqual(JSON.parse(res.body.toString()).error.code, -32602);
+      assert.strictEqual(parseArgs(['--no-skills'])['no-skills'], 'true');
+      console.log('[PASS] 23. Antigravity skills discovery, list_skills/read_skill, traversal block & --no-skills');
+    } finally {
+      if (skillAgent) await skillAgent.stop();
+      if (noSkillAgent) await noSkillAgent.stop();
+      fs.rmSync(skillHomeDir, { recursive: true, force: true });
+      fs.rmSync(skillWorkDir, { recursive: true, force: true });
+    }
+
+    console.log('\nAll 23 integration tests passed!');
   } finally {
     if (agentA) await agentA.stop();
     if (agentB) await agentB.stop();

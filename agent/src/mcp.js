@@ -135,6 +135,67 @@ const TOOLS = Object.freeze([
       openWorldHint: false,
     },
   },
+  {
+    name: 'list_skills',
+    title: 'List Antigravity Skills',
+    description:
+      'List read-only Antigravity skills available on the host (workspace .agents/skills, .agent/skills and global ~/.gemini/config/skills, ~/.gemini/antigravity/skills). Excludes other agent tools and built-in runtime skills.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'read_skill',
+    title: 'Read Antigravity Skill',
+    description:
+      'Read SKILL.md (or a relative resource file inside the same skill directory) for a named Antigravity skill on the host. Strictly read-only and confined to the skill directory.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Antigravity skill name (as listed in the prompt or returned by list_skills).',
+        },
+        file: {
+          type: 'string',
+          description: 'Optional relative path inside the skill directory (defaults to SKILL.md).',
+        },
+        offsetLines: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Optional 1-based starting line number (default: 1).',
+        },
+        maxLines: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 10000,
+          description: 'Optional maximum number of lines to return.',
+        },
+        maxBytes: {
+          type: 'integer',
+          minimum: 256,
+          maximum: 524288,
+          description: 'Optional byte cap on returned content (default: 65536).',
+        },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
 ]);
 
 function jsonRpcResult(id, result) {
@@ -173,7 +234,13 @@ function formatCommandSummary(res) {
 }
 
 function createMcpHandler(hostOps) {
-  const instructions = `Connected host working directory is ${hostOps.baseCwd}. Use read_file with offsetLines/maxLines for large files and prefer targeted commands to stay within output caps.`;
+  const skillsEnabled = hostOps.skillsEnabled !== false;
+  const activeTools = skillsEnabled
+    ? TOOLS
+    : Object.freeze(TOOLS.filter((t) => t.name !== 'list_skills' && t.name !== 'read_skill'));
+  const instructions = skillsEnabled
+    ? `Connected host working directory is ${hostOps.baseCwd}. Use read_file with offsetLines/maxLines for large files, prefer targeted commands to stay within output caps, and use list_skills/read_skill for host Antigravity skills.`
+    : `Connected host working directory is ${hostOps.baseCwd}. Use read_file with offsetLines/maxLines for large files and prefer targeted commands to stay within output caps.`;
 
   function wrapToolResult(version, { text, structuredContent, isError = false }) {
     const result = {
@@ -287,6 +354,82 @@ function createMcpHandler(hostOps) {
         const payload = { error: err.message, code: err.code || 'WRITE_ERROR' };
         return {
           text: `Error writing file: ${err.message}`,
+          structuredContent: payload,
+          isError: true,
+        };
+      }
+    }
+
+    if (name === 'list_skills') {
+      if (!skillsEnabled) {
+        const err = new Error('Antigravity skills access is disabled (--no-skills)');
+        err.rpcCode = -32602;
+        throw err;
+      }
+      const res = hostOps.listSkills();
+      const lines =
+        res.skills.length === 0
+          ? ['No Antigravity skills found.']
+          : [
+              `Antigravity skills (${res.skills.length}):`,
+              ...res.skills.map((s) => {
+                const desc = s.description || '(no description)';
+                const extra = s.files.length > 0 ? ` [files: ${s.files.join(', ')}]` : '';
+                return `- [${s.scope}] ${s.name}: ${desc}${extra}`;
+              }),
+            ];
+      return {
+        text: lines.join('\n'),
+        structuredContent: res,
+        isError: false,
+      };
+    }
+
+    if (name === 'read_skill') {
+      if (!skillsEnabled) {
+        const err = new Error('Antigravity skills access is disabled (--no-skills)');
+        err.rpcCode = -32602;
+        throw err;
+      }
+      if (typeof input.name !== 'string' || !input.name.trim()) {
+        const err = new Error('read_skill requires a non-empty string "name"');
+        err.rpcCode = -32602;
+        throw err;
+      }
+      if (input.file !== undefined && typeof input.file !== 'string') {
+        const err = new Error('read_skill "file" must be a string');
+        err.rpcCode = -32602;
+        throw err;
+      }
+      try {
+        const data = await hostOps.readSkill({
+          name: input.name,
+          file: input.file,
+          offsetLines: input.offsetLines,
+          maxLines: input.maxLines,
+          maxBytes: input.maxBytes,
+          signal,
+        });
+        const headerLines = [
+          `Skill: ${data.name} [${data.scope}]`,
+          `Dir: ${data.dir}`,
+          `File: ${data.file}`,
+        ];
+        if (data.files.length > 0) {
+          headerLines.push(`Resources: ${data.files.join(', ')}`);
+        }
+        const bodyText = data.truncated
+          ? `${data.content}\n[truncated: returned ${data.linesReturned} lines / ${data.bytesReturned} bytes starting at line ${data.startLine}; file size ${data.sizeBytes} bytes]`
+          : data.content;
+        return {
+          text: `${headerLines.join('\n')}\n\n${bodyText}`,
+          structuredContent: data,
+          isError: false,
+        };
+      } catch (err) {
+        const payload = { error: err.message, code: err.code || 'SKILL_READ_ERROR' };
+        return {
+          text: `Error reading skill: ${err.message}`,
           structuredContent: payload,
           isError: true,
         };
@@ -497,11 +640,11 @@ function createMcpHandler(hostOps) {
       const payload = isModern
         ? {
             resultType: 'complete',
-            tools: TOOLS,
+            tools: activeTools,
             ttlMs: 30000,
             cacheScope: 'private',
           }
-        : { tools: TOOLS };
+        : { tools: activeTools };
       return makeResponse(200, version, jsonRpcResult(id, payload));
     }
 
@@ -534,7 +677,7 @@ function createMcpHandler(hostOps) {
     );
   }
 
-  return { handleRequest, tools: TOOLS, supportedVersions: SUPPORTED_VERSIONS };
+  return { handleRequest, tools: activeTools, supportedVersions: SUPPORTED_VERSIONS };
 }
 
 module.exports = {

@@ -105,13 +105,14 @@ chat-agent -d / --daemon                   # 后台守护模式运行隧道
 chat-agent -t / --ttl <时长>               # 指定隧道生存期（也可通过 CHAT_AGENT_TTL 设置默认值）
 chat-agent --clipboard <auto|osc52|local>  # 指定剪贴板模式（SSH 下 auto 优先 OSC 52）
 chat-agent --no-copy                       # 关闭启动时自动复制
+chat-agent --no-skills                     # 关闭反重力 Skills 注入与只读工具
 chat-agent relay [URL|reset]               # 查看、切换或清除已保存的中转节点
 chat-agent key                             # 查看是否已保存注册密钥
 chat-agent prompt [show|edit|set|reset]    # 自定义提示词模板
 chat-agent config                          # 查看非敏感配置
 ```
 
-默认提示词已内联精简工具签名、批处理/`gzip`/快照协作约定与当前仓库文件快照（`{{repoSummary}}`），减少首次连接的协议探测轮次。可用变量：`{{relay}}`、`{{mcpUrl}}`、`{{fileBaseUrl}}`、`{{tunnelId}}`、`{{token}}`、`{{authHeader}}`、`{{mcpConfigJson}}`、`{{cwd}}`、`{{hostname}}`、`{{platform}}`、`{{guideUrl}}`、`{{ttl}}`、`{{expiresAt}}`、`{{repoSummary}}`。
+默认提示词已内联精简工具签名、批处理/`gzip`/快照协作约定与当前仓库文件快照（`{{repoSummary}}`），减少首次连接的协议探测轮次。可用变量：`{{relay}}`、`{{mcpUrl}}`、`{{fileBaseUrl}}`、`{{tunnelId}}`、`{{token}}`、`{{authHeader}}`、`{{mcpConfigJson}}`、`{{cwd}}`、`{{hostname}}`、`{{platform}}`、`{{guideUrl}}`、`{{ttl}}`、`{{expiresAt}}`、`{{antigravitySkills}}`、`{{repoSummary}}`。
 
 ## Gemini 工作区用户脚本（自动允许 + 对话分区，可选）
 
@@ -208,6 +209,8 @@ npm start
 | `read_file` | 只读 | `path`, `offsetLines?`, `maxLines?`, `maxBytes?` | 流式按行读取 UTF-8 文本（默认上限 64 KiB），拒绝二进制文件 |
 | `run_command` | 写 / 破坏性 | `cmd`, `cwd?`, `timeoutMs?`, `maxOutputBytes?` | 执行非交互式命令，主机端截断头尾（默认每路 64 KiB），客户端断连即终止进程树 |
 | `write_file` | 写 / 破坏性 | `path`, `content` | 自动创建父目录并原子写入 UTF-8 文本文件 |
+| `list_skills` | 只读 | 无 | 列出主机反重力（Antigravity）可用技能（工作区 `.agents/skills` / `.agent/skills` 与全局 `~/.gemini/config/skills` / `~/.gemini/antigravity/skills`） |
+| `read_skill` | 只读 | `name`, `file?`, `offsetLines?`, `maxLines?`, `maxBytes?` | 按名称只读反重力技能的 `SKILL.md` 或同目录附属文件（防路径穿越） |
 
 兼容客户端 JSON 配置示例（可在 `chat-agent` 运行界面按 `m` 直接复制）：
 

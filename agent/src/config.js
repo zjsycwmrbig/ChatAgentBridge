@@ -24,13 +24,15 @@ ChatAgentBridge 接入信息：
 - read_file({path, offsetLines?, maxLines?, maxBytes?}) — 读取 UTF-8 文本（默认 64 KiB，最大 512 KiB，拒绝二进制）
 - write_file({path, content}) — 原子覆盖 UTF-8 文本（自动建父目录并保留原文件权限位）
 - run_command({cmd, cwd?, timeoutMs?, maxOutputBytes?}) — 非交互命令（字段名为 cmd；默认 60s/64 KiB，最大 300s/512 KiB）
+- list_skills({}) — 列出主机反重力（Antigravity）可用技能（只读，不含其他工具目录）
+- read_skill({name, file?, offsetLines?, maxLines?, maxBytes?}) — 按名称只读反重力技能的 SKILL.md 或同目录附属文件
 
 高效协作约定：
 - 复用连接并合并批次：优先在本地建临时脚本复用 Keep-Alive 与 gzip，多请求并发 4–6（单隧道默认上限 8）；多条命令合并进单次 run_command，只读与写/执行分轮避免互相影响。
 - 读仓与离线处理：1–3 个已知文件直接并发 read_file；多文件或全仓任务优先用 git ls-files -co --exclude-standard -z | tar --null -T - -czf /tmp/cab_snap.tar.gz 后经 GET 文件通道拉回本地镜像并删远端临时包，搜索、编辑与静态检查尽量在本地完成（勿把未审阅工作区推送到公开 Git 临时分支）。
 - 回写与验证：多文件改动优先上传 unified diff，单次 run_command 执行 git apply --check && git apply && rm 并串联测试与 git status -s。
 - 降级与安全：run_command 受限时改并发 read_file；write_file 受限时直接输出补丁文件。勿打印 .env 或密钥值；未明确要求前勿 git commit / git push 或执行破坏性命令，勿终止当前 chat-agent 进程。
-{{repoSummary}}`;
+{{antigravitySkills}}{{repoSummary}}`;
 
 function getConfigPath() {
   if (process.env.CHAT_AGENT_CONFIG) {

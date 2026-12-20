@@ -5,6 +5,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const {
+  discoverAntigravitySkills,
+  resolveSkillFilePath,
+} = require('./skills');
 
 const DEFAULT_TIMEOUT_MS = 60000;
 const MAX_TIMEOUT_MS = 300000;
@@ -110,6 +114,8 @@ function createHostOps({
   protocolVersion = 2,
   ttlMs = null,
   expiresAt = null,
+  skillsEnabled = true,
+  skillsHomeDir = undefined,
 }) {
   const hostMeta = {
     hostname: os.hostname(),
@@ -380,11 +386,77 @@ function createHostOps({
     };
   }
 
+
+  function listSkills() {
+    if (!skillsEnabled) {
+      return {
+        enabled: false,
+        count: 0,
+        skills: [],
+      };
+    }
+    const discovered = discoverAntigravitySkills(baseCwd, { homeDir: skillsHomeDir });
+    return {
+      enabled: true,
+      count: discovered.length,
+      skills: discovered.map((s) => ({
+        name: s.name,
+        scope: s.scope,
+        description: s.description,
+        disableModelInvocation: s.disableModelInvocation,
+        dir: s.dir,
+        skillFile: s.skillFile,
+        files: s.files,
+      })),
+    };
+  }
+
+  async function readSkill({ name, file, offsetLines, maxLines, maxBytes, signal }) {
+    if (!skillsEnabled) {
+      const err = new Error('Antigravity skills access is disabled (--no-skills)');
+      err.code = 'EDISABLED';
+      throw err;
+    }
+    const targetName = String(name || '').trim().toLowerCase();
+    const discovered = discoverAntigravitySkills(baseCwd, { homeDir: skillsHomeDir });
+    const skill = discovered.find((s) => s.name.toLowerCase() === targetName);
+    if (!skill) {
+      const available = discovered.map((s) => s.name).join(', ');
+      const err = new Error(
+        available
+          ? `Antigravity skill not found: ${name} (available: ${available})`
+          : `Antigravity skill not found: ${name}`
+      );
+      err.code = 'ENOENT';
+      throw err;
+    }
+    const resolved = resolveSkillFilePath(skill, file);
+    const data = await readFileText({
+      filePath: resolved.absolutePath,
+      offsetLines,
+      maxLines,
+      maxBytes,
+      signal,
+    });
+    return {
+      name: skill.name,
+      scope: skill.scope,
+      description: skill.description,
+      dir: skill.dir,
+      file: resolved.relativePath,
+      files: skill.files,
+      ...data,
+    };
+  }
+
   return {
     baseCwd,
+    skillsEnabled: Boolean(skillsEnabled),
     MAX_REST_OUTPUT_BYTES,
     execCommand,
     getHostInfo,
+    listSkills,
+    readSkill,
     readFileText,
     resolvePath,
     writeFileText,
