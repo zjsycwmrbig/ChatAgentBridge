@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.14.0
+// @version      2.15.0
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -22,7 +22,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.14.0';
+  const VERSION = '2.15.0';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -4784,7 +4784,7 @@
     host.id = ROOT_ID;
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const styleEl = document.createElement('style');
-    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(400px, 92vw); max-height: 290px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 10px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 10px 28px rgba(0,0,0,.28);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 10.5px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 1px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 1px; padding: 6px 9px; border-radius: 7px;\n  cursor: pointer; border-left: 2px solid transparent; transition: background .12s;\n}\n.slash-item:hover { background: var(--card-hover); }\n.slash-item[data-active="true"] { background: var(--active-bg); border-left-color: var(--primary); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.handle-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }\n.shell[data-side="left"] .handle-stack { align-items: flex-start; }\n.shell[data-bridge="on"] .handle { height: 58px; border-radius: 14px 0 0 6px; }\n.shell[data-bridge="on"][data-side="left"] .handle { border-radius: 0 14px 6px 0; }\n.shell[data-bridge="on"] .handle .bar { height: 26px; }\n.shell[data-bridge="on"] .handle:hover .bar { height: 7px; }\n.shell[data-open="true"] .handle-quick { pointer-events: none; }\n.handle-quick {\n  position: relative; appearance: none; margin: 0; padding: 0 4px;\n  width: 26px; height: 58px; border: 1px solid rgba(138, 180, 248, 0.45); border-right: 0;\n  border-radius: 6px 0 0 14px; background: var(--handle-bg); color: var(--text);\n  backdrop-filter: blur(20px) saturate(175%); -webkit-backdrop-filter: blur(20px) saturate(175%);\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), 0 0 12px rgba(138, 180, 248, 0.16), 0 1px 0 rgba(255, 255, 255, 0.08) inset;\n  display: inline-flex; flex-direction: row-reverse; align-items: center; justify-content: center; gap: 3px;\n  overflow: hidden; cursor: pointer; pointer-events: auto; opacity: 0.94;\n  transition: width 0.26s var(--ease), padding 0.26s var(--ease), opacity 0.18s ease, box-shadow 0.22s ease, border-color 0.22s ease;\n}\n.shell[data-theme="light"] .handle-quick { box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16), 0 0 0 0.5px rgba(59, 130, 246, 0.25); }\n.shell[data-side="left"] .handle-quick { border-right: 1px solid rgba(138, 180, 248, 0.45); border-left: 0; border-radius: 0 6px 14px 0; flex-direction: row; }\n.handle-quick:hover, .handle-quick[data-open="true"] {\n  width: 50px; padding: 0 9px; gap: 5px; opacity: 1;\n  border-color: var(--primary); box-shadow: var(--shadow-sm), 0 0 18px var(--active-bg);\n}\n.bc-fab-pill-bar {\n  width: 4px; height: 22px; border-radius: 999px; flex: none;\n  background: var(--primary); box-shadow: 0 0 10px rgba(138, 180, 248, 0.55);\n  transition: width 0.24s var(--ease), height 0.24s var(--ease), background 0.2s ease, box-shadow 0.2s ease;\n}\n.bc-fab-pill-bar[data-state="online"] { background: var(--primary); box-shadow: 0 0 12px rgba(138, 180, 248, 0.7); }\n.bc-fab-pill-bar[data-state="expiring"] { background: #f59e0b; box-shadow: 0 0 10px rgba(245, 158, 11, 0.55); }\n.bc-fab-pill-bar[data-state="offline"] { background: var(--danger); box-shadow: 0 0 8px rgba(239, 68, 68, 0.45); }\n.handle-quick:hover .bc-fab-pill-bar, .handle-quick[data-open="true"] .bc-fab-pill-bar { width: 7px; height: 7px; }\n.bc-fab-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; display: none; }\n.handle-quick-glyph {\n  display: inline-flex; align-items: center; justify-content: center; flex: none;\n  font-size: 12px; line-height: 1; color: var(--primary); opacity: 0.92;\n  transition: transform 0.22s var(--ease), opacity 0.18s ease;\n}\n.handle-quick:hover .handle-quick-glyph, .handle-quick[data-open="true"] .handle-quick-glyph { opacity: 1; transform: scale(1.08); }\n.bc-fab-pop {\n  position: fixed; z-index: 2147483645; width: min(344px, 88vw); height: min(440px, calc(100vh - 36px));\n  padding: 10px; border-radius: 14px; box-sizing: border-box; overflow: hidden;\n  border: 1px solid var(--border-strong); background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); contain: layout style; will-change: transform, opacity;\n  display: flex; flex-direction: column; gap: 8px;\n  opacity: 0; transform: translate3d(8px, 0, 0);\n  pointer-events: none; visibility: hidden;\n  transition: opacity 0.16s ease-out, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.16s;\n}\n.shell[data-side="left"] .bc-fab-pop { transform: translate3d(-8px, 0, 0); }\n.bc-fab-pop[data-open="true"] {\n  opacity: 1; transform: translate3d(0, 0, 0); pointer-events: auto; visibility: visible;\n}\n.host-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 5px; overflow-x: auto; padding: 1px 0 2px; scrollbar-width: none; }\n.host-bar::-webkit-scrollbar { display: none; }\n.host-pill {\n  flex: 0 0 auto; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n  padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border);\n  background: var(--card); color: var(--muted); font-size: 11px; line-height: 1.2; cursor: pointer;\n  transition: background .15s, color .15s, border-color .15s;\n}\n.host-pill:hover { color: var(--text); border-color: var(--border-strong); }\n.host-pill[data-active="true"] { background: var(--active-bg); color: var(--primary); border-color: var(--primary); font-weight: 600; }\n.bc-fab-tabs { flex: 0 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 2px; border-radius: 8px; background: var(--card); }\n.bc-bash-card { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 7px; border-left: 2px solid transparent; transition: background .1s; }\n.bc-bash-card:hover { background: var(--card-hover); }\n.bc-bash-card[data-active="true"] { background: var(--active-bg); border-left-color: var(--primary); }\n.bc-bash-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }\n.bc-bash-code { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.4; color: var(--text); white-space: pre-wrap; word-break: break-all; max-height: 54px; overflow: hidden; }\n.bc-bash-out { margin-top: 3px; padding: 6px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; max-height: 150px; overflow: auto; }\n.bc-bash-out-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--muted); margin-bottom: 3px; }\n.bc-fab-tab { border: none; background: transparent; color: var(--muted); font-size: 11px; padding: 4px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background .12s, color .12s; }\n.bc-fab-tab[data-active="true"] { background: var(--bg-solid); color: var(--text); font-weight: 600; }\n.bc-fab-search {\n  flex: 0 0 auto; width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 7px;\n  border: 1px solid transparent; border-bottom-color: var(--border); background: var(--card); color: var(--text);\n  font-size: 12px; line-height: 1.3; outline: none; transition: border-color .12s;\n}\n.bc-fab-search:focus { border-color: var(--primary); }\n.bc-fab-sec { flex: 0 0 auto; font-size: 10px; font-weight: 600; letter-spacing: 0.2px; color: var(--muted); padding: 6px 6px 2px; display: flex; justify-content: space-between; }\n.bc-fab-list { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }\n.bc-fab-row {\n  flex: 0 0 auto; width: 100%; min-height: 36px; box-sizing: border-box; overflow: hidden;\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 8px; border-radius: 7px; background: transparent; border-left: 2px solid transparent;\n  font-size: 11.5px; cursor: pointer; transition: background .1s;\n}\n.bc-fab-row:hover { background: var(--card-hover); }\n.bc-fab-row[data-active="true"] { background: var(--active-bg); border-left-color: var(--primary); }\n.bc-fab-row > .bridge-hint { flex: 0 0 auto; white-space: nowrap; }\n.bc-fab-row-left { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; flex: 1 1 auto; overflow: hidden; }\n.bc-fab-row-top { display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; overflow: hidden; }\n.bc-fab-name { display: block; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; line-height: 1.3; }\n.bc-fab-sub { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 1.3; color: var(--muted); }\n.bc-fab-star { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 3px; line-height: 1; flex-shrink: 0; }\n.bc-fab-star[data-fav="true"] { color: #f59e0b; }\n.bc-fab-star:hover { transform: scale(1.15); }\n.bc-fab-row.is-path { min-height: 30px; padding: 4px 8px; gap: 6px; }\n.bc-path-icon { flex: none; font-size: 11px; color: var(--muted); opacity: 0.78; }\n.bc-fab-row.is-path[data-active="true"] .bc-path-icon { color: var(--primary); opacity: 1; }\n.bc-fab-actions { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }\n.bc-act-btn { border: none; background: transparent; color: var(--muted); border-radius: 5px; padding: 2px 5px; font-size: 10.5px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; transition: background .12s, color .12s; }\n.bc-act-btn:hover { background: var(--card); color: var(--primary); }\n.bc-act-btn.danger:hover { background: var(--danger-soft); color: var(--danger); }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; font-weight: 600; white-space: nowrap; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-warn { background: rgba(245,158,11,0.16); color: #f59e0b; }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n.bc-fab-tag.is-muted { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }\n.tunnels-summary { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border-radius: 11px; background: var(--card); border: 1px solid var(--border); }\n.tunnels-stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }\n.tunnels-stat-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 4px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); }\n.tunnels-stat-val { font-size: calc(14px * var(--fs, 1)); font-weight: 700; font-variant-numeric: tabular-nums; }\n.tunnels-stat-lbl { font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-card { display: flex; flex-direction: column; gap: 5px; padding: 8px 9px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); font-size: calc(11px * var(--fs, 1)); overflow: hidden; }\n.bridge-tunnel-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }\n.bridge-tunnel-sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-conv { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; max-width: 100%; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--primary); font-size: calc(10.5px * var(--fs, 1)); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-tunnel-conv:hover { border-color: var(--primary); background: var(--active-bg); }\n.conv-tag.tunnel-on { background: var(--on-soft); color: var(--on); border-color: rgba(52,211,153,0.35); }\n.conv-tag.tunnel-off { background: var(--card); color: var(--muted); border-color: var(--border); }\n.global-toast {\n  position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 10px);\n  z-index: 2147483647; pointer-events: none; max-width: min(460px, 90vw);\n  padding: 8px 14px; border-radius: 10px; border: 1px solid rgba(52,211,153,0.45);\n  background: var(--bg-solid); color: var(--text); font-size: 12px; font-weight: 500;\n  box-shadow: 0 10px 30px rgba(0,0,0,0.38); opacity: 0; visibility: hidden;\n  transition: opacity .18s ease, transform .2s cubic-bezier(0.22, 1, 0.36, 1), visibility .18s;\n}\n.global-toast[data-show="true"] { opacity: 1; visibility: visible; transform: translate(-50%, 0); }\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
+    styleEl.textContent = buildStyles() + '\n[hidden] { display: none !important; }\n.bridge-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border); }\n.bridge-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(11px * var(--fs, 1)); }\n.bridge-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }\n.bridge-dot[data-state="ok"] { background: #22c55e; }\n.bridge-dot[data-state="err"] { background: #ef4444; }\n.bridge-field { display: flex; flex-direction: column; gap: 3px; }\n.bridge-label { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); }\n.bridge-input, .bridge-select {\n  width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px;\n  border: 1px solid var(--border); background: var(--card); color: var(--text);\n  font-size: calc(11.5px * var(--fs, 1)); outline: none;\n}\n.bridge-input:focus, .bridge-select:focus { border-color: var(--primary); }\n.bridge-row { display: flex; align-items: center; gap: 6px; }\n.bridge-row > * { flex: 1; min-width: 0; }\n.bridge-btn {\n  padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);\n  background: var(--card); color: var(--text); font-size: calc(11.5px * var(--fs, 1));\n  cursor: pointer; white-space: nowrap;\n}\n.bridge-btn:hover { background: var(--card-hover); }\n.bridge-btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }\n.bridge-btn.primary:hover { opacity: 0.92; }\n.bridge-btn.danger { color: #ef4444; }\n.bridge-tunnels { display: flex; flex-direction: column; gap: 5px; }\n.bridge-tunnel-item {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 7px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);\n  font-size: calc(11px * var(--fs, 1));\n}\n.bridge-tunnel-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-hint { font-size: calc(10.5px * var(--fs, 1)); color: var(--muted); line-height: 1.45; }\n.bridge-conv-card {\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--primary);\n  font-size: calc(11px * var(--fs, 1));\n}\n.slash-popup {\n  position: fixed; z-index: 2147483646; pointer-events: auto; width: min(400px, 92vw); max-height: 290px;\n  display: flex; flex-direction: column; overflow: hidden;\n  border-radius: 10px; border: 1px solid var(--border);\n  background: var(--bg-solid); color: var(--text);\n  box-shadow: 0 10px 28px rgba(0,0,0,.28);\n}\n.slash-head {\n  padding: 6px 10px; font-size: 10.5px; color: var(--muted);\n  border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px;\n}\n.slash-list { overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 1px; }\n.slash-item {\n  display: flex; flex-direction: column; gap: 1px; padding: 6px 9px; border-radius: 7px;\n  cursor: pointer; border-left: 2px solid transparent; transition: background .12s;\n}\n.slash-item:hover { background: var(--card-hover); }\n.slash-item[data-active="true"] { background: var(--active-bg); border-left-color: var(--primary); }\n.slash-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.slash-name { font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.slash-scope {\n  font-size: 10px; padding: 1px 6px; border-radius: 999px;\n  background: var(--card); color: var(--muted); border: 1px solid var(--border);\n}\n.bridge-log-box { max-height: 140px; overflow-y: auto; padding: 6px 8px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--muted); }\n\n.handle-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }\n.shell[data-side="left"] .handle-stack { align-items: flex-start; }\n.shell[data-bridge="on"] .handle { height: 58px; border-radius: 14px 0 0 6px; }\n.shell[data-bridge="on"][data-side="left"] .handle { border-radius: 0 14px 6px 0; }\n.shell[data-bridge="on"] .handle .bar { height: 26px; }\n.shell[data-bridge="on"] .handle:hover .bar { height: 7px; }\n.shell[data-open="true"] .handle-quick { pointer-events: none; }\n.handle-quick {\n  position: relative; appearance: none; margin: 0; padding: 0 4px;\n  width: 26px; height: 58px; border: 1px solid rgba(138, 180, 248, 0.45); border-right: 0;\n  border-radius: 6px 0 0 14px; background: var(--handle-bg); color: var(--text);\n  backdrop-filter: blur(20px) saturate(175%); -webkit-backdrop-filter: blur(20px) saturate(175%);\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), 0 0 12px rgba(138, 180, 248, 0.16), 0 1px 0 rgba(255, 255, 255, 0.08) inset;\n  display: inline-flex; flex-direction: row-reverse; align-items: center; justify-content: center; gap: 3px;\n  overflow: hidden; cursor: pointer; pointer-events: auto; opacity: 0.94;\n  transition: width 0.26s var(--ease), padding 0.26s var(--ease), opacity 0.18s ease, box-shadow 0.22s ease, border-color 0.22s ease;\n}\n.shell[data-theme="light"] .handle-quick { box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16), 0 0 0 0.5px rgba(59, 130, 246, 0.25); }\n.shell[data-side="left"] .handle-quick { border-right: 1px solid rgba(138, 180, 248, 0.45); border-left: 0; border-radius: 0 6px 14px 0; flex-direction: row; }\n.handle-quick:hover, .handle-quick[data-open="true"] {\n  width: 50px; padding: 0 9px; gap: 5px; opacity: 1;\n  border-color: var(--primary); box-shadow: var(--shadow-sm), 0 0 18px var(--active-bg);\n}\n.bc-fab-pill-bar {\n  width: 4px; height: 22px; border-radius: 999px; flex: none;\n  background: var(--primary); box-shadow: 0 0 10px rgba(138, 180, 248, 0.55);\n  transition: width 0.24s var(--ease), height 0.24s var(--ease), background 0.2s ease, box-shadow 0.2s ease;\n}\n.bc-fab-pill-bar[data-state="online"] { background: var(--primary); box-shadow: 0 0 12px rgba(138, 180, 248, 0.7); }\n.bc-fab-pill-bar[data-state="expiring"] { background: #f59e0b; box-shadow: 0 0 10px rgba(245, 158, 11, 0.55); }\n.bc-fab-pill-bar[data-state="offline"] { background: var(--danger); box-shadow: 0 0 8px rgba(239, 68, 68, 0.45); }\n.handle-quick:hover .bc-fab-pill-bar, .handle-quick[data-open="true"] .bc-fab-pill-bar { width: 7px; height: 7px; }\n.bc-fab-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; display: none; }\n.handle-quick-glyph {\n  display: inline-flex; align-items: center; justify-content: center; flex: none;\n  font-size: 12px; line-height: 1; color: var(--primary); opacity: 0.92;\n  transition: transform 0.22s var(--ease), opacity 0.18s ease;\n}\n.handle-quick:hover .handle-quick-glyph, .handle-quick[data-open="true"] .handle-quick-glyph { opacity: 1; transform: scale(1.08); }\n.bc-fab-pop {\n  position: fixed; z-index: 2147483645; width: min(344px, 88vw); height: min(440px, calc(100vh - 36px));\n  padding: 10px; border-radius: 14px; box-sizing: border-box; overflow: hidden;\n  border: 1px solid var(--border-strong); background: var(--bg-solid); color: var(--text);\n  box-shadow: var(--shadow); contain: layout style; will-change: transform, opacity;\n  display: flex; flex-direction: column; gap: 8px;\n  opacity: 0; transform: translate3d(8px, 0, 0);\n  pointer-events: none; visibility: hidden;\n  transition: opacity 0.16s ease-out, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.16s;\n}\n.shell[data-side="left"] .bc-fab-pop { transform: translate3d(-8px, 0, 0); }\n.bc-fab-pop[data-open="true"] {\n  opacity: 1; transform: translate3d(0, 0, 0); pointer-events: auto; visibility: visible;\n}\n.host-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; overflow-x: auto; padding: 1px 0 2px; scrollbar-width: none; transition: opacity .15s; }\n.host-bar.is-muted { opacity: 0.72; }\n.host-bar::-webkit-scrollbar { display: none; }\n.host-pill {\n  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; max-width: 116px;\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n  padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border);\n  background: transparent; color: var(--muted); font-size: 11px; line-height: 1.2; cursor: pointer;\n  transition: background .12s, color .12s, border-color .12s;\n}\n.host-pill:hover { color: var(--text); background: var(--card-hover); border-color: var(--border-strong); }\n.host-pill[data-active="true"] { background: var(--active-bg); color: var(--primary); border-color: var(--primary); font-weight: 600; }\n.host-pill-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; background: var(--muted); opacity: 0.55; }\n.host-pill-dot.is-on { background: var(--on); opacity: 1; }\n.host-pill-cnt { font-size: 10px; font-variant-numeric: tabular-nums; opacity: 0.85; }\n.bc-fab-tabs { flex: 0 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 2px; border-radius: 8px; background: var(--card); }\n.bc-bash-card { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 7px; border-left: 2px solid transparent; transition: background .1s; }\n.bc-bash-card:hover { background: var(--card-hover); }\n.bc-bash-card[data-active="true"] { background: var(--active-bg); border-left-color: var(--primary); }\n.bc-bash-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }\n.bc-bash-code { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.4; color: var(--text); white-space: pre-wrap; word-break: break-all; max-height: 54px; overflow: hidden; }\n.bc-bash-out { margin-top: 3px; padding: 6px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; max-height: 150px; overflow: auto; }\n.bc-bash-out-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--muted); margin-bottom: 3px; }\n.bc-fab-tab { border: none; background: transparent; color: var(--muted); font-size: 11px; padding: 4px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background .12s, color .12s; }\n.bc-fab-tab[data-active="true"] { background: var(--bg-solid); color: var(--text); font-weight: 600; }\n.bc-fab-search {\n  flex: 0 0 auto; width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 7px;\n  border: 1px solid transparent; border-bottom-color: var(--border); background: var(--card); color: var(--text);\n  font-size: 12px; line-height: 1.3; outline: none; transition: border-color .12s;\n}\n.bc-fab-search:focus { border-color: var(--primary); }\n.bc-fab-sec { flex: 0 0 auto; font-size: 10px; font-weight: 600; letter-spacing: 0.2px; color: var(--muted); padding: 6px 6px 2px; display: flex; justify-content: space-between; }\n.bc-fab-list { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }\n.bc-fab-row {\n  flex: 0 0 auto; width: 100%; min-height: 36px; box-sizing: border-box; overflow: hidden;\n  display: flex; align-items: center; justify-content: space-between; gap: 6px;\n  padding: 5px 8px; border-radius: 7px; background: transparent; border-left: 2px solid transparent;\n  font-size: 11.5px; cursor: pointer; transition: background .1s;\n}\n.bc-fab-row:hover { background: var(--card-hover); }\n.bc-fab-row[data-active="true"] { background: var(--active-bg); border-left-color: var(--primary); }\n.bc-fab-row > .bridge-hint { flex: 0 0 auto; white-space: nowrap; }\n.bc-fab-row-left { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; flex: 1 1 auto; overflow: hidden; }\n.bc-fab-row-top { display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; overflow: hidden; }\n.bc-fab-name { display: block; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; line-height: 1.3; }\n.bc-fab-sub { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 1.3; color: var(--muted); }\n.bc-fab-star { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 3px; line-height: 1; flex-shrink: 0; }\n.bc-fab-star[data-fav="true"] { color: #f59e0b; }\n.bc-fab-star:hover { transform: scale(1.15); }\n.bc-fab-row.is-path { min-height: 30px; padding: 4px 8px; gap: 6px; }\n.bc-path-icon { flex: none; font-size: 11px; color: var(--muted); opacity: 0.78; }\n.bc-fab-row.is-path[data-active="true"] .bc-path-icon { color: var(--primary); opacity: 1; }\n.bc-fab-actions { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }\n.bc-act-btn { border: none; background: transparent; color: var(--muted); border-radius: 5px; padding: 2px 5px; font-size: 10.5px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; transition: background .12s, color .12s; }\n.bc-act-btn:hover { background: var(--card); color: var(--primary); }\n.bc-act-btn.danger:hover { background: var(--danger-soft); color: var(--danger); }\n.bc-fab-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; font-weight: 600; white-space: nowrap; }\n.bc-fab-tag.is-on { background: var(--on-soft); color: var(--on); }\n.bc-fab-tag.is-warn { background: rgba(245,158,11,0.16); color: #f59e0b; }\n.bc-fab-tag.is-off { background: var(--danger-soft); color: var(--danger); }\n.bc-fab-tag.is-muted { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }\n.tunnels-summary { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border-radius: 11px; background: var(--card); border: 1px solid var(--border); }\n.tunnels-stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }\n.tunnels-stat-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 4px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); }\n.tunnels-stat-val { font-size: calc(14px * var(--fs, 1)); font-weight: 700; font-variant-numeric: tabular-nums; }\n.tunnels-stat-lbl { font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-card { display: flex; flex-direction: column; gap: 5px; padding: 8px 9px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); font-size: calc(11px * var(--fs, 1)); overflow: hidden; }\n.bridge-tunnel-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }\n.bridge-tunnel-sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(10px * var(--fs, 1)); color: var(--muted); }\n.bridge-tunnel-conv { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; max-width: 100%; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--primary); font-size: calc(10.5px * var(--fs, 1)); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.bridge-tunnel-conv:hover { border-color: var(--primary); background: var(--active-bg); }\n.conv-tag.tunnel-on { background: var(--on-soft); color: var(--on); border-color: rgba(52,211,153,0.35); }\n.conv-tag.tunnel-off { background: var(--card); color: var(--muted); border-color: var(--border); }\n.global-toast {\n  position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 10px);\n  z-index: 2147483647; pointer-events: none; max-width: min(460px, 90vw);\n  padding: 8px 14px; border-radius: 10px; border: 1px solid rgba(52,211,153,0.45);\n  background: var(--bg-solid); color: var(--text); font-size: 12px; font-weight: 500;\n  box-shadow: 0 10px 30px rgba(0,0,0,0.38); opacity: 0; visibility: hidden;\n  transition: opacity .18s ease, transform .2s cubic-bezier(0.22, 1, 0.36, 1), visibility .18s;\n}\n.global-toast[data-show="true"] { opacity: 1; visibility: visible; transform: translate(-50%, 0); }\n.slash-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n';
     styleEl.textContent += `
       .bash-settings { font-size: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
       .bash-settings summary, .bc-bash-card summary { cursor: pointer; font-weight: 600; }
@@ -6630,14 +6630,98 @@
     popupEditor: null,
   };
 
+  const hostCacheById = Object.create(null);
+  let bridgeRefreshSeq = 0;
+  let bridgeLoadingHost = '';
+  let tunnelHostFilter = 'all';
+
+  function getHostCache(hostId) {
+    const key = String(hostId || 'local').trim() || 'local';
+    if (!hostCacheById[key]) {
+      hostCacheById[key] = {
+        tunnels: [],
+        tunnelHistory: [],
+        tunnelStats: { running: 0, expiring: 0, expired: 0, stopped: 0, active: 0, total: 0 },
+        projects: [],
+        skills: [],
+        updatedAt: 0,
+      };
+    }
+    return hostCacheById[key];
+  }
+
+  function persistAllHostCaches() {
+    const byHost = Object.create(null);
+    for (const [hid, entry] of Object.entries(hostCacheById)) {
+      byHost[hid] = {
+        updatedAt: entry.updatedAt || 0,
+        stats: entry.tunnelStats,
+        tunnels: (entry.tunnels || []).map((t) => ({ ...t, host: t.host || hid, prompt: '' })),
+        history: (entry.tunnelHistory || []).slice(0, 20).map((h) => ({ ...h, host: h.host || hid })),
+      };
+    }
+    saveRaw(
+      STORAGE_KEYS.bridgeTunnelCache,
+      {
+        updatedAt: Date.now(),
+        hostname: bridgeState.hostname,
+        port: bridgeState.activePort,
+        byHost,
+      },
+      false
+    );
+  }
+
+  function applyHostCacheToActiveState(hostId) {
+    const c = getHostCache(hostId);
+    bridgeState.tunnels = Array.isArray(c.tunnels) ? c.tunnels : [];
+    bridgeState.tunnelHistory = Array.isArray(c.tunnelHistory) ? c.tunnelHistory : [];
+    bridgeState.tunnelStats = c.tunnelStats || { running: 0, expiring: 0, expired: 0, stopped: 0, active: 0, total: 0 };
+    bridgeState.projects = Array.isArray(c.projects) ? c.projects : [];
+    bridgeState.skills = Array.isArray(c.skills) ? c.skills : [];
+    bridgeState.tunnelCacheUpdatedAt = c.updatedAt || 0;
+  }
+
+  function getTotalActiveTunnelsCount() {
+    let total = 0;
+    for (const entry of Object.values(hostCacheById)) {
+      if (entry && Array.isArray(entry.tunnels)) total += entry.tunnels.length;
+    }
+    return total;
+  }
+
   (function hydrateTunnelCache() {
     const cached = loadRaw(STORAGE_KEYS.bridgeTunnelCache, null);
     if (!cached || typeof cached !== 'object') return;
-    if (Array.isArray(cached.tunnels)) bridgeState.tunnels = cached.tunnels;
-    if (Array.isArray(cached.history)) bridgeState.tunnelHistory = cached.history;
-    if (cached.stats && typeof cached.stats === 'object') bridgeState.tunnelStats = cached.stats;
     if (cached.hostname) bridgeState.hostname = cached.hostname;
-    if (cached.updatedAt) bridgeState.tunnelCacheUpdatedAt = Number(cached.updatedAt) || 0;
+    if (cached.byHost && typeof cached.byHost === 'object') {
+      for (const [hid, entry] of Object.entries(cached.byHost)) {
+        if (!entry || typeof entry !== 'object') continue;
+        hostCacheById[hid] = {
+          tunnels: Array.isArray(entry.tunnels) ? entry.tunnels : [],
+          tunnelHistory: Array.isArray(entry.history) ? entry.history : [],
+          tunnelStats: (entry.stats && typeof entry.stats === 'object')
+            ? entry.stats
+            : { running: 0, expiring: 0, expired: 0, stopped: 0, active: 0, total: 0 },
+          projects: [],
+          skills: [],
+          updatedAt: Number(entry.updatedAt) || 0,
+        };
+      }
+      applyHostCacheToActiveState(bridgeState.selectedHost || 'local');
+    } else if (Array.isArray(cached.tunnels)) {
+      hostCacheById.local = {
+        tunnels: cached.tunnels,
+        tunnelHistory: Array.isArray(cached.history) ? cached.history : [],
+        tunnelStats: (cached.stats && typeof cached.stats === 'object')
+          ? cached.stats
+          : { running: 0, expiring: 0, expired: 0, stopped: 0, active: 0, total: 0 },
+        projects: [],
+        skills: [],
+        updatedAt: Number(cached.updatedAt) || 0,
+      };
+      applyHostCacheToActiveState(bridgeState.selectedHost || 'local');
+    }
   })();
 
   function getHostFavFolders(hostId = bridgeState.selectedHost || 'local') {
@@ -6660,12 +6744,21 @@
 
   function selectBridgeHost(hostId) {
     const next = String(hostId || 'local').trim() || 'local';
-    if (bridgeState.selectedHost === next) return;
+    if (bridgeState.fabTab === 'tunnels') {
+      tunnelHostFilter = next;
+    }
+    if (bridgeState.selectedHost === next) {
+      renderHostBar(ui && ui.bcFabHostBar);
+      renderFloatingFabList(true);
+      return;
+    }
     if (bashTicket) cancelBashTicket('主机已切换');
     bridgeState.selectedHost = next;
     saveRaw(STORAGE_KEYS.bridgeSelectedHost, next, false);
-    if (bridgeState.fabTab === 'bash') renderFloatingFabList(true);
+    applyHostCacheToActiveState(next);
+    bridgeLoadingHost = next;
     renderHostBar(ui && ui.bcFabHostBar);
+    renderFloatingFabList(true);
     if (state.activeTab === 'tunnels') renderTunnelsTab();
     refreshBridgeData({ silent: true });
   }
@@ -6673,15 +6766,53 @@
   function renderHostBar(container) {
     if (!container) return;
     container.textContent = '';
+    const inQuickBox = Boolean(ui && container === ui.bcFabHostBar);
+    const inTunnelsTab = inQuickBox && bridgeState.fabTab === 'tunnels';
+    const inBashTab = inQuickBox && bridgeState.fabTab === 'bash';
+    container.classList.toggle('is-muted', inBashTab);
+    container.title = inBashTab ? '默认执行主机（代码块 # @host: 会覆盖）' : '';
+
     const hosts = Array.isArray(bridgeState.hosts) && bridgeState.hosts.length > 0
       ? bridgeState.hosts
       : [{ id: 'local', label: '本机', type: 'local', online: true }];
+
+    if (inTunnelsTab) {
+      const totalCnt = getTotalActiveTunnelsCount();
+      const allBtn = el('button', 'host-pill');
+      allBtn.type = 'button';
+      allBtn.title = '查看全部主机的运行中与历史隧道';
+      allBtn.setAttribute('data-active', String(tunnelHostFilter === 'all'));
+      allBtn.appendChild(el('span', '', '全部'));
+      if (totalCnt > 0) allBtn.appendChild(el('span', 'host-pill-cnt', String(totalCnt)));
+      allBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        tunnelHostFilter = 'all';
+        renderHostBar(container);
+        renderFloatingFabList(true);
+      });
+      container.appendChild(allBtn);
+    }
+
     for (const h of hosts) {
       const lbl = h.id === 'local' ? '本机' : h.alias || h.label || h.id;
-      const btn = el('button', 'host-pill', h.id === 'local' ? `💻 ${lbl}` : `🖥 ${lbl}`);
+      const cache = hostCacheById[h.id];
+      const liveCnt = cache && Array.isArray(cache.tunnels) ? cache.tunnels.length : 0;
+      const btn = el('button', 'host-pill');
       btn.type = 'button';
-      btn.title = h.id === 'local' ? `本机 (${bridgeState.hostname || 'local'})` : `SSH 主机 (含 chat-agent)：${h.alias || h.id}`;
-      btn.setAttribute('data-active', String(bridgeState.selectedHost === h.id));
+      btn.title = h.id === 'local'
+        ? `本机 (${bridgeState.hostname || 'local'})${liveCnt ? ` · ${liveCnt} 个隧道` : ''}`
+        : `SSH 主机：${h.alias || h.id}${liveCnt ? ` · ${liveCnt} 个隧道` : ''}`;
+      const isActive = inTunnelsTab
+        ? tunnelHostFilter === h.id
+        : bridgeState.selectedHost === h.id;
+      btn.setAttribute('data-active', String(isActive));
+
+      const dot = el('span', `host-pill-dot${liveCnt > 0 ? ' is-on' : ''}`);
+      btn.appendChild(dot);
+      btn.appendChild(el('span', '', lbl));
+      if (liveCnt > 0) {
+        btn.appendChild(el('span', 'host-pill-cnt', String(liveCnt)));
+      }
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         selectBridgeHost(h.id);
@@ -7489,16 +7620,19 @@
 
   async function refreshBridgeData({ silent = false, refreshHosts = false } = {}) {
     if (!bridgeState.enabled) return;
+    const reqSeq = ++bridgeRefreshSeq;
+    const hostId = bridgeState.selectedHost || 'local';
+    bridgeLoadingHost = hostId;
     try {
       const found = await discoverBridgePort(
         bridgeState.startPort,
         bridgeState.portSpan,
         bridgeState.activePort
       );
+      if (reqSeq !== bridgeRefreshSeq) return;
       bridgeState.activePort = found.port;
       saveRaw(STORAGE_KEYS.bridgeActivePort, found.port, false);
       bridgeState.hostname = (found.health && found.health.hostname) || '';
-      const hostId = bridgeState.selectedHost || 'local';
       const hostQ = `host=${encodeURIComponent(hostId)}`;
       const cwdQ = hostId === 'local' && bridgeState.cwd ? `&cwd=${encodeURIComponent(bridgeState.cwd)}` : '';
       const [hostsRes, tunnelsRes, skillsRes, projRes] = await Promise.all([
@@ -7507,6 +7641,7 @@
         rawLoopbackRequest(found.port, 'GET', `/skills?${hostQ}${cwdQ}`),
         rawLoopbackRequest(found.port, 'GET', `/projects?${hostQ}`).catch(() => ({ projects: [] })),
       ]);
+      if (reqSeq !== bridgeRefreshSeq) return;
       if (hostsRes && Array.isArray(hostsRes.hosts) && hostsRes.hosts.length > 0) {
         bridgeState.hosts = hostsRes.hosts;
         if (!bridgeState.hosts.some((h) => h.id === bridgeState.selectedHost)) {
@@ -7515,51 +7650,58 @@
         }
       }
       const sshRes = { hosts: bridgeState.hosts.filter((h) => h.type === 'ssh') };
-      bridgeState.tunnels = Array.isArray(tunnelsRes.tunnels) ? tunnelsRes.tunnels : [];
-      bridgeState.tunnelHistory = Array.isArray(tunnelsRes.history) ? tunnelsRes.history : [];
-      bridgeState.tunnelStats = (tunnelsRes.stats && typeof tunnelsRes.stats === 'object')
+      const nextTunnels = Array.isArray(tunnelsRes.tunnels)
+        ? tunnelsRes.tunnels.map((t) => ({ ...t, host: t.host || hostId }))
+        : [];
+      const nextHistory = Array.isArray(tunnelsRes.history)
+        ? tunnelsRes.history.map((h) => ({ ...h, host: h.host || hostId }))
+        : [];
+      const nextStats = (tunnelsRes.stats && typeof tunnelsRes.stats === 'object')
         ? tunnelsRes.stats
         : {
-            running: bridgeState.tunnels.filter((t) => t.status !== 'expiring').length,
-            expiring: bridgeState.tunnels.filter((t) => t.status === 'expiring').length,
-            expired: bridgeState.tunnelHistory.filter((t) => t.status === 'expired').length,
-            stopped: bridgeState.tunnelHistory.filter((t) => t.status !== 'expired').length,
-            active: bridgeState.tunnels.length,
-            total: bridgeState.tunnels.length + bridgeState.tunnelHistory.length,
+            running: nextTunnels.filter((t) => t.status !== 'expiring').length,
+            expiring: nextTunnels.filter((t) => t.status === 'expiring').length,
+            expired: nextHistory.filter((t) => t.status === 'expired').length,
+            stopped: nextHistory.filter((t) => t.status !== 'expired').length,
+            active: nextTunnels.length,
+            total: nextTunnels.length + nextHistory.length,
           };
-      bridgeState.tunnelCacheUpdatedAt = Date.now();
-      saveRaw(
-        STORAGE_KEYS.bridgeTunnelCache,
-        {
-          updatedAt: bridgeState.tunnelCacheUpdatedAt,
-          hostname: bridgeState.hostname,
-          port: found.port,
-          stats: bridgeState.tunnelStats,
-          tunnels: bridgeState.tunnels.map((t) => ({ ...t, prompt: '' })),
-          history: bridgeState.tunnelHistory.slice(0, 20),
-        },
-        false
-      );
-      bridgeState.skills = Array.isArray(skillsRes.skills) ? skillsRes.skills : [];
-      bridgeState.projects = Array.isArray(projRes.projects) ? projRes.projects : [];
+      const nextSkills = Array.isArray(skillsRes.skills) ? skillsRes.skills : [];
+      const nextProjects = Array.isArray(projRes.projects) ? projRes.projects : [];
+      const entry = getHostCache(hostId);
+      entry.tunnels = nextTunnels;
+      entry.tunnelHistory = nextHistory;
+      entry.tunnelStats = nextStats;
+      entry.skills = nextSkills;
+      entry.projects = nextProjects;
+      entry.updatedAt = Date.now();
+      persistAllHostCaches();
+
+      if (hostId === (bridgeState.selectedHost || 'local')) {
+        applyHostCacheToActiveState(hostId);
+      }
       bridgeState.sshHosts = Array.isArray(sshRes.hosts) ? sshRes.hosts : [];
       bridgeState.skillsFetchedAt = Date.now();
       bridgeState.status = 'ok';
-      bridgeState.statusText = `已连接 :${found.port} · ${bridgeState.tunnels.length} 隧道 · ${bridgeState.skills.length} skills`;
-      bLog('INFO', 'bridge', `connected 127.0.0.1:${found.port} host=${bridgeState.hostname} tunnels=${bridgeState.tunnels.length} history=${bridgeState.tunnelHistory.length} skills=${bridgeState.skills.length} projects=${bridgeState.projects.length}`);
-      if (!silent) showToast(`已连接 127.0.0.1:${found.port}（${bridgeState.tunnels.length} 隧道 · ${bridgeState.skills.length} skills）`);
+      bridgeState.statusText = `已连接 :${found.port} · ${nextTunnels.length} 隧道 · ${nextSkills.length} skills`;
+      bLog('INFO', 'bridge', `connected 127.0.0.1:${found.port} host=${hostId} tunnels=${nextTunnels.length} history=${nextHistory.length} skills=${nextSkills.length} projects=${nextProjects.length}`);
+      if (!silent) showToast(`已连接 ${hostId === 'local' ? '本机' : hostId}（${nextTunnels.length} 隧道 · ${nextSkills.length} skills）`);
     } catch (err) {
+      if (reqSeq !== bridgeRefreshSeq) return;
       bridgeState.status = 'err';
       bridgeState.statusText = err && err.message ? err.message : '连接失败';
       bLog('WARN', 'bridge', bridgeState.statusText);
       if (!silent) showToast(bridgeState.statusText);
+    } finally {
+      if (reqSeq === bridgeRefreshSeq) bridgeLoadingHost = '';
     }
     renderBridgePanel();
     syncModelBridgePill();
     syncFloatingComposerFab();
+    const totalCnt = getTotalActiveTunnelsCount();
     if (ui && ui.tabTunnelsCount) {
-      ui.tabTunnelsCount.textContent = String(bridgeState.tunnels.length);
-      ui.tabTunnelsCount.hidden = bridgeState.tunnels.length === 0;
+      ui.tabTunnelsCount.textContent = String(totalCnt);
+      ui.tabTunnelsCount.hidden = totalCnt === 0;
     }
     if (state.activeTab === 'tunnels') {
       renderTunnelsTab();
@@ -8356,7 +8498,7 @@ ${res.skill.content}`;
     const tSig = bridgeState.tunnels.map((t) => `${t.tunnelId}:${t.status}:${t.cwd}`).join('|');
     const hSig = bridgeState.tunnelHistory.slice(0, 8).map((h) => `${h.tunnelId}:${h.status}`).join('|');
     const hostsSig = (bridgeState.hosts || []).map((h) => h.id).join(',');
-    return `${hostId}#${bridgeState.fabTab}#${bridgeState.fabQuery}#${bridgeState.status}#${hostsSig}#${favs.join(',')}#${bridgeState.projects.length}#${bridgeState.skills.length}#${tSig}#${hSig}`;
+    return `${hostId}#${tunnelHostFilter}#${bridgeLoadingHost}#${getTotalActiveTunnelsCount()}#${bridgeState.fabTab}#${bridgeState.fabQuery}#${bridgeState.status}#${hostsSig}#${favs.join(',')}#${bridgeState.projects.length}#${bridgeState.skills.length}#${tSig}#${hSig}`;
   }
 
   function renderFloatingFabList(force = false) {
@@ -8377,7 +8519,10 @@ ${res.skill.content}`;
     if (ui.bcFabTabBash) ui.bcFabTabBash.setAttribute('data-active', String(tab === 'bash'));
     ui.bcFabTabProjects.textContent = '项目';
     ui.bcFabTabSkills.textContent = `Skills`;
-    ui.bcFabTabTunnels.textContent = `隧道(${bridgeState.tunnels.length})`;
+    if (ui.bcFabTabTunnels) {
+      const totalCnt = getTotalActiveTunnelsCount();
+      ui.bcFabTabTunnels.textContent = totalCnt > 0 ? `隧道(${totalCnt})` : '隧道';
+    }
     if (ui.bcFabTabBash) ui.bcFabTabBash.textContent = 'Bash';
 
     ui.bcFabList.textContent = '';
@@ -8509,9 +8654,10 @@ ${res.skill.content}`;
       }
 
       if (!ui.bcFabList.firstChild) {
-        ui.bcFabList.appendChild(
-          el('div', 'bridge-hint', bridgeState.status === 'ok' ? '无匹配目录，可输入 /路径 或 ~/路径 直接连接并收藏。' : '本机 Bridge 未连接，可先前往增强页刷新。')
-        );
+        const hintMsg = bridgeLoadingHost === hostId
+          ? `正在加载 ${hostId === 'local' ? '本机' : hostId} 项目目录…`
+          : (bridgeState.status === 'ok' ? '无匹配目录，可输入 /路径 或 ~/路径 直接连接并收藏。' : '本机 Bridge 未连接，可先前往增强页刷新。');
+        ui.bcFabList.appendChild(el('div', 'bridge-hint', hintMsg));
       }
       setFabActiveIndex(fabActiveIdx, { scroll: false });
       return;
@@ -8657,13 +8803,33 @@ ${s.description || ''}
 
     // tab === 'tunnels'
     const isOffline = bridgeState.status !== 'ok';
+    if (bridgeLoadingHost && bridgeState.tunnels.length === 0 && tunnelHostFilter !== 'all') {
+      ui.bcFabList.appendChild(el('div', 'bc-fab-sec', `正在同步 ${bridgeLoadingHost === 'local' ? '本机' : bridgeLoadingHost}…`));
+    }
+    let sourceActive = [];
+    let sourceHistory = [];
+    if (tunnelHostFilter === 'all') {
+      const hostIds = (bridgeState.hosts || []).map((h) => h.id);
+      for (const hid of hostIds) {
+        const c = hostCacheById[hid];
+        if (!c) continue;
+        for (const t of c.tunnels || []) sourceActive.push({ ...t, host: t.host || hid });
+        for (const h of (c.tunnelHistory || []).slice(0, 4)) sourceHistory.push({ ...h, host: h.host || hid });
+      }
+    } else {
+      const c = getHostCache(tunnelHostFilter);
+      sourceActive = (c.tunnels || []).map((t) => ({ ...t, host: t.host || tunnelHostFilter }));
+      sourceHistory = (c.tunnelHistory || []).slice(0, 8).map((h) => ({ ...h, host: h.host || tunnelHostFilter }));
+    }
     const allItems = [
-      ...bridgeState.tunnels.map((t) => ({ item: t, isHistory: false })),
-      ...bridgeState.tunnelHistory.slice(0, 8).map((h) => ({ item: h, isHistory: true })),
-    ].filter(({ item }) => !q || String(item.cwd || '').toLowerCase().includes(q) || String(item.tunnelId || '').toLowerCase().includes(q));
+      ...sourceActive.map((t) => ({ item: t, isHistory: false })),
+      ...sourceHistory.map((h) => ({ item: h, isHistory: true })),
+    ].filter(({ item }) => !q || String(item.cwd || '').toLowerCase().includes(q) || String(item.tunnelId || '').toLowerCase().includes(q) || String(item.host || '').toLowerCase().includes(q));
 
     if (allItems.length === 0) {
-      ui.bcFabList.appendChild(el('div', 'bridge-hint', '该主机暂无隧道记录，可在「项目 & 常用」点击目录一键拉起。'));
+      ui.bcFabList.appendChild(
+        el('div', 'bridge-hint', tunnelHostFilter === 'all' ? '暂无已缓存或运行中的隧道，可切到「项目」点击目录拉起，或点各主机标签刷新。' : '该主机暂无隧道记录，可在「项目」点击目录一键拉起。')
+      );
       return;
     }
     for (const { item, isHistory } of allItems) {
@@ -8673,6 +8839,10 @@ ${s.description || ''}
       const left = el('div', 'bc-fab-row-left');
       const topLine = el('div', 'bc-fab-row-top');
       topLine.appendChild(el('span', `bc-fab-tag ${stMeta.cls}`, stMeta.text));
+      if (tunnelHostFilter === 'all') {
+        const hLbl = !item.host || item.host === 'local' ? '本机' : item.host;
+        topLine.appendChild(el('span', 'bc-fab-tag is-muted', hLbl));
+      }
       topLine.appendChild(el('span', 'bc-fab-name', `#${folder}`));
       left.appendChild(topLine);
       left.appendChild(el('span', 'bc-fab-sub', `${item.tunnelId || '-'} · ${formatTunnelRemaining(item, { isCachedOffline: isOffline })}`));
