@@ -7,6 +7,9 @@
     "install:all": "npm --prefix relay install && npm --prefix agent install && npm --prefix client install",
     "start:relay": "npm --prefix relay start",
     "start:agent": "npm --prefix agent start",
-    "test": "node test/integration.test.js"
+    "test": "node --test test/bash.test.js && node test/integration.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
   }
 }
