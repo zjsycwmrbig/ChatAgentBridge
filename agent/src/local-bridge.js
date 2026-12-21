@@ -679,7 +679,7 @@ function createLocalBridgeServer(options = {}) {
         return sendJson(res, 200, {
           ok: true,
           service: 'chat-agent-local-bridge',
-          version: '1.4.1',
+          version: '1.5.0',
           hostname: os.hostname(),
           platform: `${process.platform}-${process.arch}`,
           port: addr && typeof addr === 'object' ? addr.port : startPort,
@@ -976,6 +976,31 @@ function createLocalBridgeServer(options = {}) {
           saveTunnelHistory(updated, historyPath);
         } catch {}
         return sendJson(res, 200, { ok: true, stopped: record.tunnelId, status: 'stopped' });
+      }
+
+      const destroyMatch = /^\/tunnels\/([a-zA-Z0-9_-]+)\/destroy$/.exec(pathname);
+      if (method === 'POST' && destroyMatch) {
+        const targetId = destroyMatch[1];
+        const body = await readJsonBody(req);
+        const hostId = String(body.host || 'local').trim() || 'local';
+        if (hostId !== 'local') {
+          try {
+            await stopRemoteSshTunnel(hostId, targetId);
+          } catch {}
+          return sendJson(res, 200, { ok: true, host: hostId, destroyed: targetId });
+        }
+        try {
+          const liveRec = (listTunnelsFn() || []).find((t) => t.tunnelId === targetId);
+          if (liveRec) {
+            await stopTunnelFn(liveRec);
+          }
+        } catch {}
+        try {
+          const prev = loadTunnelHistory(historyPath);
+          const next = prev.filter((r) => r.tunnelId !== targetId);
+          saveTunnelHistory(next, historyPath);
+        } catch {}
+        return sendJson(res, 200, { ok: true, destroyed: targetId });
       }
 
       if (method === 'GET' && pathname === '/skills') {
