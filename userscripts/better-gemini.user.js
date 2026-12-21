@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.11.1
+// @version      2.11.2
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.11.1';
+  const VERSION = '2.11.2';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -8808,7 +8808,7 @@ ${s.description || ''}
         ui.bcFabPop.style.left = 'auto';
       }
     }
-    renderFloatingFabList(false);
+    renderFloatingFabList(openingNow && bridgeState.fabTab === 'bash');
     if (openingNow) {
       window.requestAnimationFrame(() => {
         if (bridgeState.bcFabHover && ui && ui.bcFabPop) {
@@ -8826,22 +8826,20 @@ ${s.description || ''}
 
   function collectPageBashBlocks() {
     const rawPre = [];
-    const seenEl = new Set();
-    const addPre = (elNode) => {
-      if (!elNode || seenEl.has(elNode)) return;
-      if (isInsideOurShadow(elNode) || isElementInsideHelper(elNode) || isElementInsideSidenav(elNode)) return;
-      seenEl.add(elNode);
-      rawPre.push(elNode);
-    };
-    // Direct fast light-DOM scan (no depth limit)
-    for (const pre of document.querySelectorAll('pre')) {
-      addPre(pre);
+    // Gemini's side-navigation-v2 wraps both the sidebar and the conversation.
+    const excluded = `#${ROOT_ID}, nav, bard-sidenav, [data-test-id="side-navigation"], action-card, remy-confirmation-card-v2`;
+    function scanRoot(root) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
+        acceptNode(node) {
+          return node.matches(excluded) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.tagName === 'PRE') rawPre.push(node);
+        if (node.shadowRoot) scanRoot(node.shadowRoot);
+      }
     }
-    // Also traverse open shadowRoots for web-component wrapped code blocks
-    const allNodes = collectDeepOfficialNodes(document.body || document.documentElement, []);
-    for (const n of allNodes) {
-      if (n.tagName === 'PRE') addPre(n);
-    }
+    scanRoot(document.body || document.documentElement);
 
     const results = [];
     const seenText = new Set();
@@ -8850,10 +8848,10 @@ ${s.description || ''}
       const codeText = String(codeEl.innerText || codeEl.textContent || '').trim();
       if (!codeText || codeText.length < 2 || codeText.length > 32000) continue;
 
-      let lang = '';
+      let lang = (codeEl.getAttribute('data-code-language') || '').trim();
       const cls = `${codeEl.className || ''} ${pre.className || ''}`;
       const langCls = /(?:language|lang)-([a-z0-9_-]+)/i.exec(cls);
-      if (langCls) lang = langCls[1];
+      if (!lang && langCls) lang = langCls[1];
       if (!lang) {
         const container = pre.closest && pre.closest('code-block, .code-block');
         if (container) {
