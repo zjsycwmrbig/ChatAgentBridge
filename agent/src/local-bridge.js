@@ -417,7 +417,7 @@ async function listRemoteSshSkills(alias) {
   ].join('');
   const b64 = Buffer.from(jsCode, 'utf8').toString('base64');
   try {
-    const out = await runSshCommand(alias, `node -e "eval(Buffer.from('${b64}','base64').toString())"`, 7000);
+    const out = await runSshCommand(alias, `NODE_BIN=$(command -v node || ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -n 1); "$NODE_BIN" -e "eval(Buffer.from('${b64}','base64').toString())"`, 7000);
     const parsed = JSON.parse(out.trim() || '[]');
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -434,14 +434,16 @@ async function readRemoteSshSkill(alias, skillName) {
 }
 
 async function getRemoteSshTunnels(alias) {
-  const script = [
-    'const fs=require(\"fs\"),path=require(\"path\"),os=require(\"os\");',
-    'const dir=path.join(os.homedir(),\".config\",\"chat-agent-bridge\",\"tunnels\");',
+  const jsCode = [
+    'const fs=require("fs"),path=require("path"),os=require("os");',
+    'const dir=path.join(os.homedir(),".config","chat-agent-bridge","tunnels");',
     'const out=[];',
-    'if(fs.existsSync(dir)){for(const f of fs.readdirSync(dir)){if(!f.endsWith(\".json\"))continue;try{const r=JSON.parse(fs.readFileSync(path.join(dir,f),\"utf8\"));if(r&&r.pid){try{process.kill(Number(r.pid),0);out.push(r);}catch{}}}catch{}}}',
+    'if(fs.existsSync(dir)){for(const f of fs.readdirSync(dir)){if(!f.endsWith(".json"))continue;try{const r=JSON.parse(fs.readFileSync(path.join(dir,f),"utf8"));if(r&&r.pid){try{process.kill(Number(r.pid),0);out.push(r);}catch{}}}catch{}}}',
     'console.log(JSON.stringify(out));',
   ].join('');
-  const out = await runSshCommand(alias, `node -e ${shellEscapeSingle(script)}`, 7000);
+  const b64 = Buffer.from(jsCode, 'utf8').toString('base64');
+  const remoteCmd = `NODE_BIN=$(command -v node || ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -n 1); "$NODE_BIN" -e "eval(Buffer.from('${b64}','base64').toString())"`;
+  const out = await runSshCommand(alias, remoteCmd, 7000);
   const raw = JSON.parse(out.trim() || '[]');
   const now = Date.now();
   const tunnels = (Array.isArray(raw) ? raw : []).map((t) =>
@@ -527,7 +529,7 @@ async function listDirsInParentSsh(alias, rawPrefix) {
   ].join('');
   const b64 = Buffer.from(jsCode, 'utf8').toString('base64');
   try {
-    const out = await runSshCommand(alias, `node -e "eval(Buffer.from('${b64}','base64').toString())"`, 6500);
+    const out = await runSshCommand(alias, `NODE_BIN=$(command -v node || ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -n 1); "$NODE_BIN" -e "eval(Buffer.from('${b64}','base64').toString())"`, 6500);
     const parsed = JSON.parse(out.trim() || '{}');
     return {
       parentDir: parsed.parentDir || '',
