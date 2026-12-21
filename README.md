@@ -1,6 +1,6 @@
 # ChatAgentBridge
 
-> **🚀 油猴脚本一键安装 / 更新（`v2.8.0`）**：[**点击直接安装 Better Gemini (`better-gemini.user.js`)**](https://raw.githubusercontent.com/zjsycwmrbig/ChatAgentBridge/main/userscripts/better-gemini.user.js)
+> **🚀 油猴脚本一键安装 / 更新（`v2.8.1`）**：[**点击直接安装 Better Gemini (`better-gemini.user.js`)**](https://raw.githubusercontent.com/zjsycwmrbig/ChatAgentBridge/main/userscripts/better-gemini.user.js)
 > （需先安装 Tampermonkey 或 Violentmonkey；支持自动允许、账号对话分区、卡死自动刷新，以及可选免 Token 本机桥接 `#` 选文件夹与 `/` 呼出反重力 Skills）
 
 轻量级多机反向隧道与 **主机端 MCP（Model Context Protocol）** 桥接工具。采用“**哑中转 + 胖主机端**”架构（Protocol v2）：公网中转站仅做鉴权、路由、限流与二进制分片流式转发；MCP 服务端、输出截断、端到端 `gzip` 压缩和文件流全部运行在电脑端 `agent/` 进程中，适合低配置、小带宽的公网服务器长期支撑多台主机动态接入。
@@ -120,11 +120,11 @@ chat-agent config                          # 查看非敏感配置
 
 ## Gemini 工作区用户脚本（自动允许 + 对话分区，可选）
 
-项目附带 [Better Gemini](userscripts/better-gemini.user.js)（`v2.8.0`），与 `chat-agent` 隧道彼此独立，仅在访问 `https://gemini.google.com/*` 时运行。脚本以隐藏在屏幕侧边的磁吸细条驻留，点击或快捷键展开悬浮毛玻璃抽屉，整合**按账号本地隔离的对话分区**与**多标签页后台自动允许**两项能力（从 1.x 升级会直接保留原有自动允许开关设置）。
+项目附带 [Better Gemini](userscripts/better-gemini.user.js)（`v2.8.1`），与 `chat-agent` 隧道彼此独立，仅在访问 `https://gemini.google.com/*` 时运行。脚本以隐藏在屏幕侧边的磁吸细条驻留，点击或快捷键展开悬浮毛玻璃抽屉，整合**按账号本地隔离的对话分区**与**多标签页后台自动允许**两项能力（从 1.x 升级会直接保留原有自动允许开关设置）。
 
 ### 一键安装
 
-> **👉 [点击一键安装 / 更新至 v2.8.0（Tampermonkey / Violentmonkey）](https://raw.githubusercontent.com/zjsycwmrbig/ChatAgentBridge/main/userscripts/better-gemini.user.js)**
+> **👉 [点击一键安装 / 更新至 v2.8.1（Tampermonkey / Violentmonkey）](https://raw.githubusercontent.com/zjsycwmrbig/ChatAgentBridge/main/userscripts/better-gemini.user.js)**
 
 1. 在浏览器中安装 Tampermonkey 或 Violentmonkey 用户脚本管理器。
 2. 确认扩展已启用，然后打开仓库中的 [better-gemini.user.js](userscripts/better-gemini.user.js)，或直接打开原始脚本地址：

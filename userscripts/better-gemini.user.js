@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.8.0
+// @version      2.8.1
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.8.0';
+  const VERSION = '2.8.1';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -5368,6 +5368,9 @@
     bcFabSearch.placeholder = '搜索项目 / 输入 / 或 ~/ 实时补全目录 / Skill…';
     bcFabSearch.addEventListener('input', () => {
       bridgeState.fabQuery = bcFabSearch.value;
+      if (parsePathQuery(bridgeState.fabQuery) && bridgeState.fabTab !== 'projects') {
+        bridgeState.fabTab = 'projects';
+      }
       schedulePathComplete(bridgeState.fabQuery);
       renderFloatingFabList(true);
     });
@@ -8122,7 +8125,7 @@ ${res.skill.content}`;
   const pathCompleteState = { seq: 0, timer: null, loading: false, lastKey: '' };
 
   function parsePathQuery(rawQuery) {
-    const raw = String(rawQuery || '').trim();
+    const raw = String(rawQuery || '').trim().replace(/^／/, '/');
     if (!raw.startsWith('/') && !raw.startsWith('~')) return null;
     if (raw === '~' || raw === '~/') return { parentKey: '~', namePrefix: '' };
     if (raw === '/') return { parentKey: '/', namePrefix: '' };
@@ -8168,7 +8171,7 @@ ${res.skill.content}`;
         const bs = b.name.toLowerCase().startsWith(np) ? 0 : 1;
         return as - bs || a.name.localeCompare(b.name);
       })
-      .slice(0, 12);
+      .slice(0, 25);
     return { active: true, loading: false, items: filtered };
   }
 
@@ -8183,7 +8186,7 @@ ${res.skill.content}`;
       pathCompleteState.timer = null;
     }
     const parsed = parsePathQuery(rawQuery);
-    if (!parsed || !bridgeState.enabled || bridgeState.status !== 'ok') {
+    if (!parsed || !bridgeState.enabled) {
       pathCompleteState.loading = false;
       return;
     }
@@ -8207,14 +8210,15 @@ ${res.skill.content}`;
           `/fs/complete?host=${encodeURIComponent(hostId)}&prefix=${encodeURIComponent(prefixArg)}`
         );
         if (res && Array.isArray(res.dirs)) {
+          bLog('INFO', 'fs-complete', `host=${hostId} prefix=${prefixArg} -> ${res.dirs.length} dirs`);
           pathCompleteCache.set(key, {
             fetchedAt: Date.now(),
             parentDir: res.parentDir || parsed.parentKey,
             dirs: res.dirs,
           });
         }
-      } catch {
-        // Ignore transient completion errors
+      } catch (err) {
+        bLog('WARN', 'fs-complete', `host=${hostId} prefix=${prefixArg} failed: ${err && err.message ? err.message : err}`);
       } finally {
         if (pathCompleteState.seq === reqSeq) {
           pathCompleteState.loading = false;

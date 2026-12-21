@@ -481,9 +481,10 @@ async function stopRemoteSshTunnel(alias, tunnelId) {
 }
 
 function listDirsInParentLocal(rawPrefix) {
-  const expanded = expandHome(rawPrefix || '~');
+  const raw = String(rawPrefix || '~').trim();
+  const trailingSep = raw === '~' || raw.endsWith('/') || raw.endsWith(path.sep);
+  const expanded = expandHome(raw);
   if (!expanded) return { parentDir: '', dirs: [] };
-  const trailingSep = expanded.endsWith('/') || expanded.endsWith(path.sep);
   const parentDir = trailingSep ? path.resolve(expanded) : path.dirname(path.resolve(expanded));
   let entries;
   try {
@@ -515,8 +516,8 @@ async function listDirsInParentSsh(alias, rawPrefix) {
   const jsCode = [
     'const fs=require("fs"),path=require("path"),os=require("os");',
     `let raw=${JSON.stringify(safePrefix)};`,
+    'const trailing=raw==="~"||raw.endsWith("/");',
     'if(raw==="~")raw=os.homedir();else if(raw.startsWith("~/"))raw=path.join(os.homedir(),raw.slice(2));',
-    'const trailing=raw.endsWith("/");',
     'const parentDir=trailing?path.resolve(raw):path.dirname(path.resolve(raw));',
     'const dirs=[];',
     'try{for(const e of fs.readdirSync(parentDir,{withFileTypes:true})){const full=path.join(parentDir,e.name);let ok=e.isDirectory();if(!ok&&e.isSymbolicLink()){try{ok=fs.statSync(full).isDirectory();}catch{}}if(ok)dirs.push({name:e.name,path:full});}}catch{}',
@@ -678,7 +679,7 @@ function createLocalBridgeServer(options = {}) {
         return sendJson(res, 200, {
           ok: true,
           service: 'chat-agent-local-bridge',
-          version: '1.4.0',
+          version: '1.4.1',
           hostname: os.hostname(),
           platform: `${process.platform}-${process.arch}`,
           port: addr && typeof addr === 'object' ? addr.port : startPort,
