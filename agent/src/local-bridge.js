@@ -480,6 +480,62 @@ async function stopRemoteSshTunnel(alias, tunnelId) {
   await runSshCommand(alias, `PATH="$HOME/.local/bin:/usr/local/bin:$PATH" chat-agent stop ${tunnelId}`, 10000);
 }
 
+function listDirsInParentLocal(rawPrefix) {
+  const expanded = expandHome(rawPrefix || '~');
+  if (!expanded) return { parentDir: '', dirs: [] };
+  const trailingSep = expanded.endsWith('/') || expanded.endsWith(path.sep);
+  const parentDir = trailingSep ? path.resolve(expanded) : path.dirname(path.resolve(expanded));
+  let entries;
+  try {
+    entries = fs.readdirSync(parentDir, { withFileTypes: true });
+  } catch {
+    return { parentDir, dirs: [] };
+  }
+  const dirs = [];
+  for (const entry of entries) {
+    const full = path.join(parentDir, entry.name);
+    let isDir = entry.isDirectory();
+    if (!isDir && entry.isSymbolicLink()) {
+      try {
+        isDir = fs.statSync(full).isDirectory();
+      } catch {
+        isDir = false;
+      }
+    }
+    if (isDir) {
+      dirs.push({ name: entry.name, path: full });
+    }
+  }
+  dirs.sort((a, b) => a.name.localeCompare(b.name));
+  return { parentDir, dirs: dirs.slice(0, 80) };
+}
+
+async function listDirsInParentSsh(alias, rawPrefix) {
+  const safePrefix = String(rawPrefix || '~').trim();
+  const jsCode = [
+    'const fs=require("fs"),path=require("path"),os=require("os");',
+    `let raw=${JSON.stringify(safePrefix)};`,
+    'if(raw==="~")raw=os.homedir();else if(raw.startsWith("~/"))raw=path.join(os.homedir(),raw.slice(2));',
+    'const trailing=raw.endsWith("/");',
+    'const parentDir=trailing?path.resolve(raw):path.dirname(path.resolve(raw));',
+    'const dirs=[];',
+    'try{for(const e of fs.readdirSync(parentDir,{withFileTypes:true})){const full=path.join(parentDir,e.name);let ok=e.isDirectory();if(!ok&&e.isSymbolicLink()){try{ok=fs.statSync(full).isDirectory();}catch{}}if(ok)dirs.push({name:e.name,path:full});}}catch{}',
+    'dirs.sort((a,b)=>a.name.localeCompare(b.name));',
+    'console.log(JSON.stringify({parentDir,dirs:dirs.slice(0,80)}));',
+  ].join('');
+  const b64 = Buffer.from(jsCode, 'utf8').toString('base64');
+  try {
+    const out = await runSshCommand(alias, `node -e "eval(Buffer.from('${b64}','base64').toString())"`, 6500);
+    const parsed = JSON.parse(out.trim() || '{}');
+    return {
+      parentDir: parsed.parentDir || '',
+      dirs: Array.isArray(parsed.dirs) ? parsed.dirs : [],
+    };
+  } catch {
+    return { parentDir: '', dirs: [] };
+  }
+}
+
 function listKnownProjects() {
   const active = listActiveTunnels().map((t) => t.cwd).filter(Boolean);
   const saved = loadSavedProjects();
@@ -622,7 +678,7 @@ function createLocalBridgeServer(options = {}) {
         return sendJson(res, 200, {
           ok: true,
           service: 'chat-agent-local-bridge',
-          version: '1.3.0',
+          version: '1.4.0',
           hostname: os.hostname(),
           platform: `${process.platform}-${process.arch}`,
           port: addr && typeof addr === 'object' ? addr.port : startPort,
@@ -680,6 +736,20 @@ function createLocalBridgeServer(options = {}) {
           host: 'local',
           hostname: os.hostname(),
           projects: listKnownProjects(),
+        });
+      }
+
+      if (method === 'GET' && pathname === '/fs/complete') {
+        const hostId = String(parsedUrl.searchParams.get('host') || 'local').trim() || 'local';
+        const prefix = String(parsedUrl.searchParams.get('prefix') || '~').trim() || '~';
+        const resData = hostId === 'local'
+          ? listDirsInParentLocal(prefix)
+          : await listDirsInParentSsh(hostId, prefix);
+        return sendJson(res, 200, {
+          ok: true,
+          host: hostId,
+          parentDir: resData.parentDir,
+          dirs: resData.dirs,
         });
       }
 
