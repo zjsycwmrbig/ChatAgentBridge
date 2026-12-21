@@ -435,14 +435,13 @@ async function readRemoteSshSkill(alias, skillName) {
 
 async function getRemoteSshTunnels(alias) {
   const script = [
-    'node -e "',
     'const fs=require(\"fs\"),path=require(\"path\"),os=require(\"os\");',
     'const dir=path.join(os.homedir(),\".config\",\"chat-agent-bridge\",\"tunnels\");',
     'const out=[];',
     'if(fs.existsSync(dir)){for(const f of fs.readdirSync(dir)){if(!f.endsWith(\".json\"))continue;try{const r=JSON.parse(fs.readFileSync(path.join(dir,f),\"utf8\"));if(r&&r.pid){try{process.kill(Number(r.pid),0);out.push(r);}catch{}}}catch{}}}',
-    'console.log(JSON.stringify(out));"',
+    'console.log(JSON.stringify(out));',
   ].join('');
-  const out = await runSshCommand(alias, script, 7000);
+  const out = await runSshCommand(alias, `node -e ${shellEscapeSingle(script)}`, 7000);
   const raw = JSON.parse(out.trim() || '[]');
   const now = Date.now();
   const tunnels = (Array.isArray(raw) ? raw : []).map((t) =>
@@ -460,15 +459,17 @@ async function getRemoteSshTunnels(alias) {
 }
 
 function shellEscapeSingle(s) {
-  return `'${String(s || '').replace(/'/g, `'\''`)}'`;
+  return `'${String(s || '').replace(/'/g, `'"'"'`)}'`;
 }
 
 async function startRemoteSshTunnel(alias, { cwd, ttl }) {
   const ttlArg = ttl ? `--ttl ${shellEscapeSingle(ttl)}` : '';
-  const cmd = `PATH="$HOME/.local/bin:/usr/local/bin:$PATH" chat-agent start -d --cwd ${shellEscapeSingle(cwd)} ${ttlArg}`;
-  await runSshCommand(alias, cmd, 18000);
+  const dir = cwd === '~' ? '"$HOME"' : cwd.startsWith('~/') ? `"$HOME"/${shellEscapeSingle(cwd.slice(2))}` : shellEscapeSingle(cwd);
+  const cmd = `cd -- ${dir} && pwd -P && PATH="$HOME/.local/bin:/usr/local/bin:$PATH" chat-agent start -d --cwd "$(pwd -P)" ${ttlArg}`;
+  const output = await runSshCommand(alias, cmd, 18000);
+  const resolvedCwd = output.split(/\r?\n/)[0];
   const snap = await getRemoteSshTunnels(alias);
-  const hit = snap.tunnels.find((t) => t.cwd === cwd) || snap.tunnels[snap.tunnels.length - 1] || null;
+  const hit = snap.tunnels.find((t) => t.cwd === resolvedCwd);
   if (!hit) throw Object.assign(new Error(`SSH ${alias} 启动隧道后未读取到隧道记录`), { status: 502 });
   return hit;
 }
@@ -544,13 +545,7 @@ const MAX_EXEC_TIMEOUT_MS = 300000;
 function execLocalCommand({ cmd, cwd, timeoutMs }) {
   return new Promise((resolve) => {
     const start = Date.now();
-    const resolvedCwd = cwd ? path.resolve(expandHome(cwd)) : os.homedir();
-    let runCwd = resolvedCwd;
-    try {
-      if (!fs.statSync(runCwd).isDirectory()) runCwd = os.homedir();
-    } catch {
-      runCwd = os.homedir();
-    }
+    const runCwd = cwd ? path.resolve(expandHome(cwd)) : os.homedir();
     const shellBin = process.env.SHELL && fs.existsSync(process.env.SHELL)
       ? process.env.SHELL
       : (fs.existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/bash');
@@ -591,7 +586,7 @@ function execRemoteSshCommand(alias, { cmd, cwd, timeoutMs }) {
     }
     const start = Date.now();
     const timeout = Math.max(1000, Math.min(MAX_EXEC_TIMEOUT_MS, Number(timeoutMs) || DEFAULT_EXEC_TIMEOUT_MS));
-    const cdPrefix = cwd ? `cd ${shellEscapeSingle(cwd)} && ` : '';
+    const cdPrefix = cwd ? `cd ${shellEscapeSingle(cwd)} || exit 1\n` : '';
     const wrapped = `${cdPrefix}${String(cmd || '')}`;
     execFile(
       'ssh',
@@ -764,7 +759,7 @@ function createLocalBridgeServer(options = {}) {
         return sendJson(res, 200, {
           ok: true,
           service: 'chat-agent-local-bridge',
-          version: '1.6.0',
+          version: '1.6.1',
           hostname: os.hostname(),
           platform: `${process.platform}-${process.arch}`,
           port: addr && typeof addr === 'object' ? addr.port : startPort,

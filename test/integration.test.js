@@ -964,6 +964,13 @@ async function run() {
       assert.strictEqual(bRes.status, 200);
       assert.strictEqual(JSON.parse(bRes.body.toString()).authRequired, false);
 
+      // A missing project must never cause a command to run in the home directory.
+      bRes = await httpRequest(`${bUrl}/exec`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cwd: path.join(bridgeWork, 'missing-project'), cmd: 'pwd' }),
+      });
+      assert.notStrictEqual(JSON.parse(bRes.body.toString()).exitCode, 0);
+
       // List & read Antigravity skill via bridge without token
       bRes = await httpRequest(`${bUrl}/skills?cwd=${encodeURIComponent(bridgeWork)}`);
       assert.strictEqual(bRes.status, 200);

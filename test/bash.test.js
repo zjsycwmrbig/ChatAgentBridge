@@ -30,7 +30,8 @@ function fixture(t) {
     state.enabled = true;
     Object.assign(bridgeState, {enabled:true, activePort:17321, status:'ok', fabTab:'bash'});
     renderFloatingFabList(true);
-    window.api = { ui, tickBash, insertBashPrompt, collectPageBashBlocks, bridgeState };
+    window.api = { ui, tickBash, insertBashPrompt, collectPageBashBlocks, bridgeState,
+      insertTunnelPrompt, connectFolderAndInsert, buildFolderCandidates, isEditableComposerEl };
   })();`);
   const { api, document } = window;
   function reply() {
@@ -46,6 +47,53 @@ function fixture(t) {
   }
   return { ...api, requests, notifications, reply, window };
 }
+
+for (const reuse of [true, false]) {
+  test(`${reuse ? 'reused' : 'new'} tunnel combines original prompt and project Bash protocol without authorization`, async t => {
+    const { window, bridgeState, connectFolderAndInsert, buildFolderCandidates, isEditableComposerEl, tickBash } = fixture(t);
+    const editor = window.document.querySelector('.ql-editor');
+    assert.ok(isEditableComposerEl(editor));
+    const tunnel = { host: 'moss', cwd: '/work/my project', prompt: 'custom MCP context', tunnelId: 'demo' };
+    bridgeState.selectedHost = 'moss';
+    bridgeState.hosts.push({ id: 'moss', online: true });
+    const posts = [];
+    window.GM_xmlhttpRequest = req => {
+      const path = new URL(req.url).pathname;
+      if (req.method === 'POST') posts.push(path);
+      const responses = {
+        '/health': { ok: true, service: 'chat-agent-local-bridge' },
+        '/tunnels': { tunnels: [tunnel] }, '/tunnels/start': { tunnel }, '/hosts': { hosts: bridgeState.hosts },
+      };
+      req.onload({ status: 200, responseText: JSON.stringify(responses[path] || {}) });
+    };
+    await connectFolderAndInsert({ hostId: 'moss', cwd: tunnel.cwd }, { preferReuse: reuse, replaceTrigger: '#' });
+    assert.match(window.promptText, /^custom MCP context\n\nBash/);
+    assert.match(window.promptText, /# @host: moss\n# @cwd: \/work\/my project\n# @desc:/);
+    assert.equal(editor.textContent, window.promptText.replaceAll('\n', ''));
+    assert.equal(buildFolderCandidates('')[0].hostId, 'moss');
+    assert.equal(tunnel.prompt, 'custom MCP context');
+    tickBash();
+    assert.deepEqual(posts, reuse ? [] : ['/tunnels/start']);
+  });
+}
+
+test('switch disables automatic protocol attachment and preserves the original template', t => {
+  const { window, ui, insertTunnelPrompt } = fixture(t);
+  ui.bashSettings.panel.querySelector('[aria-label="接入隧道时自动附加 Bash 协议"]').click();
+  insertTunnelPrompt({ host: 'local', cwd: '/project', prompt: 'original\n' });
+  assert.equal(window.promptText, 'original\n');
+});
+
+test('direct authorization uses bound project cwd and rejects a substituted path', t => {
+  const { insertTunnelPrompt, reply, tickBash, requests } = fixture(t);
+  insertTunnelPrompt({ host: 'local', cwd: '/project', prompt: 'original' });
+  const code = reply();
+  assert.match(code.textContent, /# @cwd: \/project/);
+  code.textContent = code.textContent.replace('/project', '/elsewhere');
+  tickBash();
+  tickBash();
+  assert.equal(requests.length, 0);
+});
 
 test('Bash list excludes non-replies and opening a row does not execute', t => {
   const { ui, requests, collectPageBashBlocks } = fixture(t);
@@ -90,13 +138,15 @@ test('changing conversations consumes the authorization even when navigating bac
 });
 
 test('selected remote host receives the command and its result appears on the card', async t => {
-  const { reply, tickBash, requests, bridgeState, ui } = fixture(t);
+  const { reply, tickBash, requests, bridgeState, ui, insertTunnelPrompt } = fixture(t);
   bridgeState.hosts.push({ id: 'remote', online: true });
   bridgeState.selectedHost = 'remote';
+  insertTunnelPrompt({ host: 'remote', cwd: '/work/my project', prompt: 'original' });
   reply();
   tickBash();
   tickBash();
   assert.equal(JSON.parse(requests[0].data).host, 'remote');
+  assert.equal(JSON.parse(requests[0].data).cwd, '/work/my project');
   requests[0].onload({ status: 200, responseText: JSON.stringify({ host: 'remote', exitCode: 0, stdout: '/home/demo' }) });
   await new Promise(resolve => setImmediate(resolve));
   assert.match(ui.bcFabList.querySelector('summary').textContent, /remote · 查看当前目录.*exit 0/);
