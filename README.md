@@ -1,6 +1,6 @@
 # ChatAgentBridge
 
-> **🚀 油猴脚本一键安装 / 更新（`v2.13.0`）**：[**点击直接安装 Better Gemini (`better-gemini.user.js`)**](https://raw.githubusercontent.com/zjsycwmrbig/ChatAgentBridge/main/userscripts/better-gemini.user.js)
+> **🚀 油猴脚本一键安装 / 更新（`v2.14.0`）**：[**点击直接安装 Better Gemini (`better-gemini.user.js`)**](https://raw.githubusercontent.com/zjsycwmrbig/ChatAgentBridge/main/userscripts/better-gemini.user.js)
 > （需先安装 Tampermonkey 或 Violentmonkey；支持自动允许、账号对话分区、卡死自动刷新，以及可选免 Token 本机桥接 `#` 选文件夹与 `/` 呼出反重力 Skills）
 
 轻量级多机反向隧道与 **主机端 MCP（Model Context Protocol）** 桥接工具。采用“**哑中转 + 胖主机端**”架构（Protocol v2）：公网中转站仅做鉴权、路由、限流与二进制分片流式转发；MCP 服务端、输出截断、端到端 `gzip` 压缩和文件流全部运行在电脑端 `agent/` 进程中，适合低配置、小带宽的公网服务器长期支撑多台主机动态接入。
@@ -120,11 +120,11 @@ chat-agent config                          # 查看非敏感配置
 
 ## Gemini 工作区用户脚本（自动允许 + 对话分区，可选）
 
-项目附带 [Better Gemini](userscripts/better-gemini.user.js)（`v2.13.0`），与 `chat-agent` 隧道彼此独立，仅在访问 `https://gemini.google.com/*` 时运行。脚本以隐藏在屏幕侧边的磁吸细条驻留，点击或快捷键展开悬浮毛玻璃抽屉，整合**按账号本地隔离的对话分区**与**多标签页后台自动允许**两项能力（从 1.x 升级会直接保留原有自动允许开关设置）。
+项目附带 [Better Gemini](userscripts/better-gemini.user.js)（`v2.14.0`），与 `chat-agent` 隧道彼此独立，仅在访问 `https://gemini.google.com/*` 时运行。脚本以隐藏在屏幕侧边的磁吸细条驻留，点击或快捷键展开悬浮毛玻璃抽屉，整合**按账号本地隔离的对话分区**与**多标签页后台自动允许**两项能力（从 1.x 升级会直接保留原有自动允许开关设置）。
 
 ### 一键安装
 
-> **👉 [点击一键安装 / 更新至 v2.13.0（Tampermonkey / Violentmonkey）](https://raw.githubusercontent.com/zjsycwmrbig/ChatAgentBridge/main/userscripts/better-gemini.user.js)**
+> **👉 [点击一键安装 / 更新至 v2.14.0（Tampermonkey / Violentmonkey）](https://raw.githubusercontent.com/zjsycwmrbig/ChatAgentBridge/main/userscripts/better-gemini.user.js)**
 
 1. 在浏览器中安装 Tampermonkey 或 Violentmonkey 用户脚本管理器。
 2. 确认扩展已启用，然后打开仓库中的 [better-gemini.user.js](userscripts/better-gemini.user.js)，或直接打开原始脚本地址：
@@ -155,6 +155,8 @@ pwd
 ```
 
 协议只发送 `@cmd` 和 `@end` 之间的正文，工作目录由 `@cwd` 指定，省略时使用主目录。**直接执行会让模型以目标主机的用户权限运行任意命令**，格式校验无法判断命令是否安全。仅对可信任务授权。默认手动；在已有对话授权一次后，只有新回复的主机、目录与本次编号匹配、回复已完成并稳定时才直接执行。切换对话、主机、断开连接或超过 10 分钟会撤销待执行授权，不能停止已发出的命令。开始和结束均有页面提示，系统通知依赖脚本管理器授权。
+
+**直接执行后自动验证**（默认关闭）：授权前开启后，脚本会尝试把本次命令的主机、目录、描述、退出码、耗时、超时状态和输出发送到原 Gemini 对话，请智能体对照任务给出「已完成 / 未完成 / 证据不足」及依据。标准输出和错误输出各保留最多 4000 个字符，超长时保留首尾。输出可能含敏感信息，凭证检测不能保证识别所有隐私数据。已有草稿、对话已变化或无法确认发送按钮时不自动提交。验证不续签执行授权，也不自动重试。手动执行仍由用户决定是否回填。
 
 ### 侧边抽屉与交互
 

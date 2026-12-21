@@ -11,7 +11,8 @@ function fixture(t) {
     <bard-sidenav-content><action-card><pre>echo action</pre></action-card>
     <user-query><pre>echo user</pre></user-query>
     <model-response><message-content id="old"><pre>echo old</pre></message-content></model-response>
-    <rich-textarea><div class="ql-editor" contenteditable="true"></div></rich-textarea>
+    <input-area-v2><rich-textarea><div class="ql-editor" contenteditable="true"></div></rich-textarea>
+    <gem-icon-button class="send-button submit"><button></button></gem-icon-button></input-area-v2>
     </bard-sidenav-content></side-navigation-v2>`, {
     url: 'https://gemini.google.com/app/demo', runScripts: 'outside-only', pretendToBeVisual: true,
   });
@@ -31,11 +32,12 @@ function fixture(t) {
     Object.assign(bridgeState, {enabled:true, activePort:17321, status:'ok', fabTab:'bash'});
     renderFloatingFabList(true);
     window.api = { ui, tickBash, insertBashPrompt, collectPageBashBlocks, bridgeState,
-      insertTunnelPrompt, connectFolderAndInsert, buildFolderCandidates, isEditableComposerEl };
+      insertTunnelPrompt, connectFolderAndInsert, buildFolderCandidates, isEditableComposerEl, runBash };
   })();`);
   const { api, document } = window;
   function reply() {
     api.insertBashPrompt(true);
+    document.querySelector('.ql-editor').textContent = '';
     const response = document.createElement('model-response');
     response.innerHTML = `<message-content id="new"><code-block><pre><code data-code-language="shell"></code></pre></code-block></message-content>
       <message-actions footer><copy-button></copy-button></message-actions>`;
@@ -46,6 +48,67 @@ function fixture(t) {
     return code;
   }
   return { ...api, requests, notifications, reply, window };
+}
+
+function verificationFixture(t, enabled = true) {
+  const api = fixture(t);
+  const { ui, window, requests, tickBash, reply } = api;
+  const editor = window.document.querySelector('.ql-editor');
+  const send = window.document.querySelector('.send-button button');
+  const sent = [];
+  send.getClientRects = () => [{}];
+  send.onclick = () => { sent.push(editor.textContent); editor.textContent = ''; };
+  if (enabled) ui.bashSettings.panel.querySelector('[aria-label="直接执行后自动验证"]').click();
+  function start() {
+    reply();
+    tickBash();
+    tickBash();
+  }
+  function finish(result = {}) {
+    requests[0].onload({ status: 200, responseText: JSON.stringify({ host: 'local', exitCode: 0, stdout: 'done', ...result }) });
+  }
+  return { ...api, start, finish, editor, send, sent };
+}
+
+test('verification sends a bounded report once, including failed commands, without overwriting the clipboard', async t => {
+  const { start, finish, window, send, sent, tickBash, requests, ui } = verificationFixture(t);
+  start();
+  const original = window.promptText;
+  assert.match(original, /自动回传输出/);
+  send.disabled = true;
+  finish({ exitCode: 2, stdout: 'head' + 'x'.repeat(5000) + 'tail', stderr: 'failed', durationMs: 150 });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(sent.length, 0);
+  send.disabled = false;
+  await new Promise(resolve => setTimeout(resolve, 550));
+  tickBash();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /已完成、未完成或证据不足/);
+  const report = JSON.parse(sent[0].slice(sent[0].indexOf('{')));
+  assert.equal(report.exitCode, 2);
+  assert.equal(report.stderr, 'failed');
+  assert.equal(report.truncated, true);
+  assert.match(report.stdout, /^head.*截断.*tail$/);
+  assert.equal(window.promptText, original);
+  assert.equal(requests.length, 1);
+  assert.match(ui.bcFabList.textContent, /已请求智能体验证/);
+});
+
+for (const reason of ['disabled', 'draft', 'navigation', 'credential', 'changed', 'manual']) {
+  test(`verification does not send: ${reason}`, async t => {
+    const api = verificationFixture(t, reason !== 'disabled');
+    const { editor, sent, start, finish, window } = api;
+    if (reason === 'manual') api.runBash(api.collectPageBashBlocks()[0], false);
+    else start();
+    if (reason === 'draft') editor.textContent = 'my draft';
+    if (reason === 'navigation') window.history.replaceState({}, '', '/app/elsewhere');
+    finish(reason === 'credential' ? { stdout: 'token=example' } : {});
+    await new Promise(resolve => setImmediate(resolve));
+    if (reason === 'changed') editor.textContent = 'my draft';
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(sent.length, 0);
+    assert.equal(editor.textContent, ['draft', 'changed'].includes(reason) ? 'my draft' : '');
+  });
 }
 
 for (const reuse of [true, false]) {
