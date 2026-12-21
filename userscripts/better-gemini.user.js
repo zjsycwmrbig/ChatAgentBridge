@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.9.0
+// @version      2.10.0
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.9.0';
+  const VERSION = '2.10.0';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -8637,6 +8637,300 @@ ${s.description || ''}
     }
   }
 
+  const BASH_RUNNER_ATTR = 'data-bg-bash-runner';
+  const BASH_LANG_RE = /^(bash|sh|shell|zsh|console|terminal|shellsession)$/i;
+  const BASH_HEURISTIC_RE = /^\s*(?:#!\/|#\s*@host:|#\s*@cwd:|(?:cd|git|npm|pnpm|yarn|npx|node|python3?|pip3?|curl|wget|ssh|scp|rsync|ls|cat|grep|find|chmod|chown|mkdir|rm|cp|mv|tar|docker|kubectl|systemctl|brew|apt|sudo|export|set\s+-|chat-agent)\b)/;
+
+  function buildBashRunnerStyles(isDark) {
+    const bg = isDark ? '#181a1f' : '#f8fafc';
+    const card = isDark ? '#21242b' : '#ffffff';
+    const text = isDark ? '#e6e8ec' : '#0f172a';
+    const muted = isDark ? '#9aa0a6' : '#64748b';
+    const border = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.10)';
+    const primary = isDark ? '#8ab4f8' : '#2563eb';
+    const on = isDark ? '#34d399' : '#059669';
+    const danger = isDark ? '#f87171' : '#dc2626';
+    return `
+      :host { display: block; margin: 4px 0 10px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .bar {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+        padding: 5px 8px; border-radius: 8px; border: 1px solid ${border};
+        background: ${bg}; color: ${text}; font-size: 11.5px;
+      }
+      .left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+      .badge { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: ${primary}; font-weight: 700; flex: none; }
+      .sel, .cwd {
+        border: 1px solid ${border}; border-radius: 6px; background: ${card}; color: ${text};
+        font-size: 11px; padding: 3px 6px; outline: none;
+      }
+      .sel { max-width: 130px; cursor: pointer; flex: none; }
+      .cwd { min-width: 90px; flex: 1; max-width: 240px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .sel:focus, .cwd:focus { border-color: ${primary}; }
+      .acts { display: flex; align-items: center; gap: 4px; flex: none; }
+      .btn {
+        border: 1px solid ${border}; border-radius: 6px; background: ${card}; color: ${text};
+        font-size: 11px; padding: 3px 9px; cursor: pointer; white-space: nowrap;
+        transition: opacity .15s, border-color .15s;
+      }
+      .btn:hover { border-color: ${primary}; }
+      .btn:disabled { opacity: 0.5; cursor: wait; }
+      .btn.run { background: ${primary}; color: ${isDark ? '#0b1220' : '#ffffff'}; border-color: transparent; font-weight: 600; }
+      .btn.ghost { border-color: transparent; background: transparent; color: ${muted}; padding: 2px 6px; }
+      .btn.ghost:hover { color: ${text}; background: ${card}; }
+      .out {
+        margin-top: 4px; border-radius: 8px; border: 1px solid ${border};
+        background: ${bg}; color: ${text}; overflow: hidden;
+      }
+      .out[hidden] { display: none; }
+      .out-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        padding: 4px 8px; border-bottom: 1px solid ${border}; font-size: 10.5px; color: ${muted};
+      }
+      .st-ok { color: ${on}; font-weight: 600; }
+      .st-err { color: ${danger}; font-weight: 600; }
+      .out-pre {
+        margin: 0; padding: 8px 10px; max-height: 240px; overflow: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+        line-height: 1.5; white-space: pre-wrap; word-break: break-all;
+      }
+      .out-err { color: ${danger}; }
+    `;
+  }
+
+  function extractCodeBlockInfo(blockEl) {
+    if (!blockEl) return null;
+    const codeEl = blockEl.querySelector('pre code, code, pre') || (blockEl.tagName === 'PRE' ? blockEl : null);
+    if (!codeEl) return null;
+    const codeText = String(codeEl.innerText || codeEl.textContent || '').trim();
+    if (!codeText || codeText.length > 32000) return null;
+
+    // Detect language label from header or className
+    let lang = '';
+    const cls = `${codeEl.className || ''} ${blockEl.className || ''}`;
+    const langCls = /language-([a-z0-9_-]+)/i.exec(cls);
+    if (langCls) lang = langCls[1];
+    if (!lang) {
+      const headerCandidates = blockEl.querySelectorAll('.code-block-decoration span, .code-block-decoration, [class*="header"] span, [class*="lang"]');
+      for (const h of headerCandidates) {
+        const t = String(h.textContent || '').trim().split(/\s+/)[0];
+        if (BASH_LANG_RE.test(t)) {
+          lang = t;
+          break;
+        }
+      }
+    }
+    const isBash = BASH_LANG_RE.test(lang) || (!lang && BASH_HEURISTIC_RE.test(codeText));
+    if (!isBash) return null;
+
+    // Parse optional agent-guided metadata comments: # @host: moss / # @cwd: /path
+    const hostHintMatch = /^\s*#\s*@host:\s*([a-zA-Z0-9._-]+)/m.exec(codeText);
+    const cwdHintMatch = /^\s*#\s*@cwd:\s*([^\r\n]+)/m.exec(codeText);
+    return {
+      codeText,
+      lang: lang || 'bash',
+      hostHint: hostHintMatch ? hostHintMatch[1].trim() : '',
+      cwdHint: cwdHintMatch ? cwdHintMatch[1].trim() : '',
+    };
+  }
+
+  function attachBashRunnerToBlock(blockEl, info) {
+    if (!blockEl || blockEl.getAttribute(BASH_RUNNER_ATTR) === '1') return;
+    blockEl.setAttribute(BASH_RUNNER_ATTR, '1');
+
+    const hostWrap = document.createElement('div');
+    hostWrap.className = 'bg-bash-runner-host';
+    const sh = typeof hostWrap.attachShadow === 'function' ? hostWrap.attachShadow({ mode: 'open' }) : hostWrap;
+    const stEl = document.createElement('style');
+    stEl.textContent = buildBashRunnerStyles(state.darkTheme);
+    sh.appendChild(stEl);
+
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    const left = document.createElement('div');
+    left.className = 'left';
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = '$_';
+
+    const hostSel = document.createElement('select');
+    hostSel.className = 'sel';
+    hostSel.title = '选择执行目标主机';
+    const populateHosts = () => {
+      const curVal = hostSel.value || info.hostHint || bridgeState.selectedHost || 'local';
+      hostSel.textContent = '';
+      const hosts = Array.isArray(bridgeState.hosts) && bridgeState.hosts.length > 0
+        ? bridgeState.hosts
+        : [{ id: 'local', label: '本机', type: 'local' }];
+      for (const h of hosts) {
+        const opt = document.createElement('option');
+        opt.value = h.id;
+        opt.textContent = h.id === 'local' ? '💻 本机' : `🖥 ${h.alias || h.label || h.id}`;
+        hostSel.appendChild(opt);
+      }
+      if ([...hostSel.options].some((o) => o.value === curVal)) {
+        hostSel.value = curVal;
+      } else {
+        hostSel.value = 'local';
+      }
+    };
+    populateHosts();
+
+    const cwdInput = document.createElement('input');
+    cwdInput.className = 'cwd';
+    cwdInput.type = 'text';
+    cwdInput.placeholder = '工作目录（默认 ~）';
+    const ck = getCurrentConvKey();
+    const convBound = getConvBindingsList(ck)[0];
+    cwdInput.value = info.cwdHint || (convBound && convBound.cwd) || '';
+    cwdInput.title = '命令执行的工作目录（留空则使用目标主机家目录）';
+
+    left.appendChild(badge);
+    left.appendChild(hostSel);
+    left.appendChild(cwdInput);
+
+    const acts = document.createElement('div');
+    acts.className = 'acts';
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'btn run';
+    runBtn.textContent = '▶ 执行';
+    acts.appendChild(runBtn);
+
+    bar.appendChild(left);
+    bar.appendChild(acts);
+
+    const outBox = document.createElement('div');
+    outBox.className = 'out';
+    outBox.hidden = true;
+    const outHead = document.createElement('div');
+    outHead.className = 'out-head';
+    const outMeta = document.createElement('span');
+    const outBtns = document.createElement('div');
+    outBtns.className = 'acts';
+    const copyOutBtn = document.createElement('button');
+    copyOutBtn.type = 'button';
+    copyOutBtn.className = 'btn ghost';
+    copyOutBtn.textContent = '复制结果';
+    const sendOutBtn = document.createElement('button');
+    sendOutBtn.type = 'button';
+    sendOutBtn.className = 'btn ghost';
+    sendOutBtn.textContent = '回填对话';
+    const hideOutBtn = document.createElement('button');
+    hideOutBtn.type = 'button';
+    hideOutBtn.className = 'btn ghost';
+    hideOutBtn.textContent = '收起';
+    hideOutBtn.addEventListener('click', () => { outBox.hidden = true; });
+    outBtns.appendChild(copyOutBtn);
+    outBtns.appendChild(sendOutBtn);
+    outBtns.appendChild(hideOutBtn);
+    outHead.appendChild(outMeta);
+    outHead.appendChild(outBtns);
+
+    const outPre = document.createElement('pre');
+    outPre.className = 'out-pre';
+    outBox.appendChild(outHead);
+    outBox.appendChild(outPre);
+
+    sh.appendChild(bar);
+    sh.appendChild(outBox);
+
+    let lastExecSummary = '';
+    copyOutBtn.addEventListener('click', () => {
+      if (!lastExecSummary) return;
+      copyBridgeTextToClipboard(lastExecSummary);
+      showToast('已复制命令执行结果');
+    });
+    sendOutBtn.addEventListener('click', () => {
+      if (!lastExecSummary) return;
+      copyBridgeTextToClipboard(lastExecSummary);
+      insertTextIntoComposer(lastExecSummary, { replaceTrigger: '', targetOfficial: true });
+      showToast('已回填执行结果并复制到剪贴板');
+    });
+
+    runBtn.addEventListener('click', async () => {
+      const latestInfo = extractCodeBlockInfo(blockEl) || info;
+      const targetHost = hostSel.value || 'local';
+      const targetCwd = cwdInput.value.trim();
+      runBtn.disabled = true;
+      runBtn.textContent = '执行中…';
+      outBox.hidden = false;
+      outMeta.textContent = `正在 ${targetHost === 'local' ? '本机' : targetHost} 执行…`;
+      outPre.textContent = '';
+      try {
+        const res = await bridgeRequest('POST', '/exec', {
+          host: targetHost,
+          cwd: targetCwd,
+          cmd: latestInfo.codeText,
+          timeoutMs: 120000,
+        });
+        outMeta.textContent = '';
+        const stSpan = document.createElement('span');
+        stSpan.className = res.exitCode === 0 ? 'st-ok' : 'st-err';
+        stSpan.textContent = res.exitCode === 0 ? '✓ exit 0' : `✗ exit ${res.exitCode}`;
+        const infoSpan = document.createElement('span');
+        infoSpan.textContent = ` · ${res.host === 'local' ? '本机' : res.host} · ${res.durationMs || 0}ms`;
+        outMeta.appendChild(stSpan);
+        outMeta.appendChild(infoSpan);
+
+        outPre.textContent = '';
+        if (res.stdout) {
+          outPre.appendChild(document.createTextNode(res.stdout));
+        }
+        if (res.stderr) {
+          const errSpan = document.createElement('span');
+          errSpan.className = 'out-err';
+          errSpan.textContent = (res.stdout ? '\n--- stderr ---\n' : '') + res.stderr;
+          outPre.appendChild(errSpan);
+        }
+        if (!res.stdout && !res.stderr) {
+          outPre.textContent = '(无输出)';
+        }
+        lastExecSummary = [
+          `[${res.host === 'local' ? '本机' : res.host} | cwd: ${res.cwd || targetCwd || '~'} | exit: ${res.exitCode}]`,
+          '```text',
+          (res.stdout || '') + (res.stderr ? (res.stdout ? '\n--- stderr ---\n' : '') + res.stderr : '') || '(无输出)',
+          '```',
+        ].join('\n');
+        bLog('INFO', 'exec', `host=${targetHost} exit=${res.exitCode} ms=${res.durationMs || 0}`);
+      } catch (err) {
+        outMeta.textContent = '';
+        const stSpan = document.createElement('span');
+        stSpan.className = 'st-err';
+        stSpan.textContent = '✗ 执行失败';
+        outMeta.appendChild(stSpan);
+        outPre.textContent = err && err.message ? err.message : String(err);
+        lastExecSummary = '';
+      } finally {
+        runBtn.disabled = false;
+        runBtn.textContent = '▶ 执行';
+      }
+    });
+
+    // Keep host list & theme fresh on hover
+    bar.addEventListener('mouseenter', () => {
+      stEl.textContent = buildBashRunnerStyles(state.darkTheme);
+      populateHosts();
+    });
+
+    if (blockEl.parentNode) {
+      blockEl.parentNode.insertBefore(hostWrap, blockEl.nextSibling);
+    }
+  }
+
+  function scanBashCodeBlocks() {
+    if (!bridgeState.enabled) return;
+    const blocks = queryDeepOfficial(['code-block', '.code-block', 'pre']);
+    for (const blk of blocks) {
+      if (blk.getAttribute(BASH_RUNNER_ATTR) === '1') continue;
+      if (blk.tagName === 'PRE' && blk.closest && blk.closest('code-block, .code-block')) continue;
+      if (blk.classList && blk.classList.contains('code-block') && blk.closest && blk.closest('code-block') && blk.closest('code-block') !== blk) continue;
+      const info = extractCodeBlockInfo(blk);
+      if (info) {
+        attachBashRunnerToBlock(blk, info);
+      }
+    }
+  }
+
   function toggleBridgeEnabled() {
     bridgeState.enabled = !bridgeState.enabled;
     saveRaw(STORAGE_KEYS.bridgeEnabled, bridgeState.enabled, false);
@@ -8812,7 +9106,7 @@ ${s.description || ''}
     bindNewChatClickListener();
     bindBridgeSlashListeners();
     window.addEventListener('resize', () => { if (bridgeState.enabled) { if (ui && ui.bcFabPop) ui.bcFabPop.style.top = ''; syncFloatingComposerFab(); } });
-    window.setInterval(() => { if (bridgeState.enabled) { syncModelBridgePill(); syncFloatingComposerFab(); if (state.drawerOpen && state.activeTab === 'tunnels') renderTunnelsTab(); } }, 1500);
+    window.setInterval(() => { if (bridgeState.enabled) { syncModelBridgePill(); syncFloatingComposerFab(); scanBashCodeBlocks(); if (state.drawerOpen && state.activeTab === 'tunnels') renderTunnelsTab(); } }, 1500);
     window.setInterval(() => { if (bridgeState.enabled) { refreshBridgeData({ silent: true }); } }, 20000);
     if (bridgeState.enabled) { syncModelBridgePill(); refreshBridgeData({ silent: true }); }
     ensureCurrentConversationTracked();

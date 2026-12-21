@@ -537,6 +537,91 @@ async function listDirsInParentSsh(alias, rawPrefix) {
   }
 }
 
+const MAX_EXEC_OUTPUT_BYTES = 256 * 1024;
+const DEFAULT_EXEC_TIMEOUT_MS = 60000;
+const MAX_EXEC_TIMEOUT_MS = 300000;
+
+function execLocalCommand({ cmd, cwd, timeoutMs }) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const resolvedCwd = cwd ? path.resolve(expandHome(cwd)) : os.homedir();
+    let runCwd = resolvedCwd;
+    try {
+      if (!fs.statSync(runCwd).isDirectory()) runCwd = os.homedir();
+    } catch {
+      runCwd = os.homedir();
+    }
+    const shellBin = process.env.SHELL && fs.existsSync(process.env.SHELL)
+      ? process.env.SHELL
+      : (fs.existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/bash');
+    const timeout = Math.max(1000, Math.min(MAX_EXEC_TIMEOUT_MS, Number(timeoutMs) || DEFAULT_EXEC_TIMEOUT_MS));
+    execFile(
+      shellBin,
+      ['-lc', String(cmd || '')],
+      { cwd: runCwd, timeout, maxBuffer: MAX_EXEC_OUTPUT_BYTES * 2, env: process.env },
+      (err, stdout, stderr) => {
+        const durationMs = Date.now() - start;
+        const outStr = String(stdout || '');
+        const errStr = String(stderr || '');
+        const truncated = outStr.length > MAX_EXEC_OUTPUT_BYTES || errStr.length > MAX_EXEC_OUTPUT_BYTES;
+        let exitCode = 0;
+        if (err) {
+          exitCode = typeof err.code === 'number' ? err.code : 1;
+        }
+        resolve({
+          ok: true,
+          host: 'local',
+          cwd: runCwd,
+          exitCode,
+          timedOut: Boolean(err && err.killed),
+          stdout: outStr.slice(0, MAX_EXEC_OUTPUT_BYTES),
+          stderr: errStr.slice(0, MAX_EXEC_OUTPUT_BYTES) || (err && !errStr ? String(err.message || '') : ''),
+          durationMs,
+          truncated,
+        });
+      }
+    );
+  });
+}
+
+function execRemoteSshCommand(alias, { cmd, cwd, timeoutMs }) {
+  return new Promise((resolve, reject) => {
+    if (!/^[a-zA-Z0-9._-]+$/.test(String(alias || ''))) {
+      return reject(Object.assign(new Error('Invalid SSH host alias'), { status: 400 }));
+    }
+    const start = Date.now();
+    const timeout = Math.max(1000, Math.min(MAX_EXEC_TIMEOUT_MS, Number(timeoutMs) || DEFAULT_EXEC_TIMEOUT_MS));
+    const cdPrefix = cwd ? `cd ${shellEscapeSingle(cwd)} && ` : '';
+    const wrapped = `${cdPrefix}${String(cmd || '')}`;
+    execFile(
+      'ssh',
+      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', alias, wrapped],
+      { timeout, maxBuffer: MAX_EXEC_OUTPUT_BYTES * 2 },
+      (err, stdout, stderr) => {
+        const durationMs = Date.now() - start;
+        const outStr = String(stdout || '');
+        const errStr = String(stderr || '');
+        const truncated = outStr.length > MAX_EXEC_OUTPUT_BYTES || errStr.length > MAX_EXEC_OUTPUT_BYTES;
+        let exitCode = 0;
+        if (err) {
+          exitCode = typeof err.code === 'number' ? err.code : 1;
+        }
+        resolve({
+          ok: true,
+          host: alias,
+          cwd: cwd || '~',
+          exitCode,
+          timedOut: Boolean(err && err.killed),
+          stdout: outStr.slice(0, MAX_EXEC_OUTPUT_BYTES),
+          stderr: errStr.slice(0, MAX_EXEC_OUTPUT_BYTES) || (err && !errStr ? String(err.message || '') : ''),
+          durationMs,
+          truncated,
+        });
+      }
+    );
+  });
+}
+
 function listKnownProjects() {
   const active = listActiveTunnels().map((t) => t.cwd).filter(Boolean);
   const saved = loadSavedProjects();
@@ -679,7 +764,7 @@ function createLocalBridgeServer(options = {}) {
         return sendJson(res, 200, {
           ok: true,
           service: 'chat-agent-local-bridge',
-          version: '1.5.0',
+          version: '1.6.0',
           hostname: os.hostname(),
           platform: `${process.platform}-${process.arch}`,
           port: addr && typeof addr === 'object' ? addr.port : startPort,
@@ -1057,6 +1142,24 @@ function createLocalBridgeServer(options = {}) {
             truncated,
           },
         });
+      }
+
+      if (method === 'POST' && pathname === '/exec') {
+        const body = await readJsonBody(req);
+        const cmd = String(body.cmd || '').trim();
+        if (!cmd) {
+          return sendJson(res, 400, { ok: false, error: 'cmd is required' });
+        }
+        const hostId = String(body.host || 'local').trim() || 'local';
+        const cwd = String(body.cwd || '').trim();
+        const timeoutMs = body.timeoutMs;
+        if (!options.silent) {
+          bridgeLog('INFO', `EXEC host=${hostId} cwd=${cwd || '~'} cmd=${JSON.stringify(cmd.slice(0, 120))}`);
+        }
+        const result = hostId === 'local'
+          ? await execLocalCommand({ cmd, cwd, timeoutMs })
+          : await execRemoteSshCommand(hostId, { cmd, cwd, timeoutMs });
+        return sendJson(res, 200, result);
       }
 
       if (method === 'POST' && pathname === '/shutdown') {
