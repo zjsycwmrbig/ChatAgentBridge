@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.11.0
+// @version      2.11.1
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.11.0';
+  const VERSION = '2.11.1';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -7247,7 +7247,7 @@
   }
 
   function collectDeepOfficialNodes(root, out = [], depth = 0) {
-    if (!root || depth > 12) return out;
+    if (!root || depth > 80) return out;
     const children = root.children || [];
     for (let i = 0; i < children.length; i += 1) {
       const node = children[i];
@@ -8551,8 +8551,11 @@ ${s.description || ''}
         (b) => !q || b.codeText.toLowerCase().includes(q)
       );
       if (bashItems.length === 0) {
+        const preTotal = document.querySelectorAll('pre').length;
+        const cbTotal = document.querySelectorAll('code-block').length;
+        bLog('INFO', 'bash-tab', `0 matched (pre=${preTotal}, code-block=${cbTotal}, q="${q}")`);
         ui.bcFabList.appendChild(
-          el('div', 'bridge-hint', q ? '未找到匹配的 Bash 命令' : '当前对话暂未检测到可执行的 Bash 代码块')
+          el('div', 'bridge-hint', q ? '未找到匹配的 Bash 命令' : `当前对话未检测到 Bash 代码块（pre=${preTotal} / code-block=${cbTotal}）`)
         );
         return;
       }
@@ -8822,15 +8825,22 @@ ${s.description || ''}
   const bashExecResults = new Map();
 
   function collectPageBashBlocks() {
-    const allNodes = collectDeepOfficialNodes(document.body || document.documentElement, []);
     const rawPre = [];
     const seenEl = new Set();
-
+    const addPre = (elNode) => {
+      if (!elNode || seenEl.has(elNode)) return;
+      if (isInsideOurShadow(elNode) || isElementInsideHelper(elNode) || isElementInsideSidenav(elNode)) return;
+      seenEl.add(elNode);
+      rawPre.push(elNode);
+    };
+    // Direct fast light-DOM scan (no depth limit)
+    for (const pre of document.querySelectorAll('pre')) {
+      addPre(pre);
+    }
+    // Also traverse open shadowRoots for web-component wrapped code blocks
+    const allNodes = collectDeepOfficialNodes(document.body || document.documentElement, []);
     for (const n of allNodes) {
-      if (n.tagName === 'PRE' && !seenEl.has(n)) {
-        seenEl.add(n);
-        rawPre.push(n);
-      }
+      if (n.tagName === 'PRE') addPre(n);
     }
 
     const results = [];
