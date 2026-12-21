@@ -465,7 +465,7 @@ function shellEscapeSingle(s) {
 
 async function startRemoteSshTunnel(alias, { cwd, ttl }) {
   const ttlArg = ttl ? `--ttl ${shellEscapeSingle(ttl)}` : '';
-  const cmd = `chat-agent start -d --cwd ${shellEscapeSingle(cwd)} ${ttlArg}`;
+  const cmd = `PATH="$HOME/.local/bin:/usr/local/bin:$PATH" chat-agent start -d --cwd ${shellEscapeSingle(cwd)} ${ttlArg}`;
   await runSshCommand(alias, cmd, 18000);
   const snap = await getRemoteSshTunnels(alias);
   const hit = snap.tunnels.find((t) => t.cwd === cwd) || snap.tunnels[snap.tunnels.length - 1] || null;
@@ -477,7 +477,7 @@ async function stopRemoteSshTunnel(alias, tunnelId) {
   if (!/^[a-zA-Z0-9_-]+$/.test(String(tunnelId || ''))) {
     throw Object.assign(new Error('Invalid tunnelId'), { status: 400 });
   }
-  await runSshCommand(alias, `chat-agent stop ${tunnelId}`, 10000);
+  await runSshCommand(alias, `PATH="$HOME/.local/bin:/usr/local/bin:$PATH" chat-agent stop ${tunnelId}`, 10000);
 }
 
 function listKnownProjects() {
