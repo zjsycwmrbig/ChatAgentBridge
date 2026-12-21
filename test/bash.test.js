@@ -58,7 +58,11 @@ function verificationFixture(t, enabled = true) {
   const sent = [];
   send.getClientRects = () => [{}];
   send.onclick = () => { sent.push(editor.textContent); editor.textContent = ''; };
-  if (enabled) ui.bashSettings.panel.querySelector('[aria-label="直接执行后自动验证"]').click();
+  const autoSw = ui.bashSettings.panel.querySelector('[aria-label="自动执行 Bash 命令"]');
+  if (autoSw && autoSw.getAttribute("aria-checked") !== "true") autoSw.click();
+  const verifySw = ui.bashSettings.panel.querySelector('[aria-label="执行后自动回填发送"]');
+  if (!enabled && verifySw && verifySw.getAttribute("aria-checked") === "true") verifySw.click();
+  if (enabled && verifySw && verifySw.getAttribute("aria-checked") !== "true") verifySw.click();
   function start() {
     reply();
     tickBash();

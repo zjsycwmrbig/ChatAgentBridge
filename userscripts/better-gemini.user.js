@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Gemini
 // @namespace    https://gemini.google.com/
-// @version      2.15.0
+// @version      2.16.0
 // @description  Gemini 工作区侧边抽屉（分区 + 增强）：醒目磁吸手柄、可调字号、分区最近触发默认排序与拖拽调序、侧栏状态检测自动切对话放行、卡死对话主动刷新（上限 1 分钟）与新对话自动任务模式。
 // @match        https://gemini.google.com/*
 // @run-at       document-start
@@ -22,7 +22,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2.15.0';
+  const VERSION = '2.16.0';
   const LOG_PREFIX = '[Better Gemini]';
   const SYNC_CHANNEL_NAME = 'gemini-helper-sync-v2';
   const ROOT_ID = 'gemini-helper-drawer-root';
@@ -8704,7 +8704,7 @@ ${s.description || ''}
     if (tab === 'bash') {
       const bashItems = collectPageBashBlocks().filter(b =>
         !q || `${b.host} ${b.description} ${b.codeText} ${b.cwd}`.toLowerCase().includes(q));
-      const header = el('div', 'bc-fab-sec', `${bashItems.length} 条 · ${bashTicket ? '等待直接执行' : '手动执行'}`);
+      const header = el('div', 'bc-fab-sec', `${bashItems.length} 条 · ${bashOptions.autoExec ? '全局自动执行' : (bashTicket ? '等待直接执行' : '手动执行')}`);
       const promptBtn = el('button', 'bc-act-btn', bashTicket ? '取消授权' : '填入协议提示词');
       promptBtn.onclick = () => bashTicket ? cancelBashTicket('已取消') : insertBashPrompt(false);
       header.appendChild(promptBtn);
@@ -8959,8 +8959,27 @@ ${s.description || ''}
   const BASH_HEURISTIC_RE = /^\s*(?:#!\/|#\s*@host:|#\s*@cwd:|(?:cd|git|npm|pnpm|yarn|npx|node|python3?|pip3?|curl|wget|ssh|scp|rsync|ls|cat|grep|find|chmod|chown|mkdir|rm|cp|mv|tar|docker|kubectl|systemctl|brew|apt|sudo|export|set\s+-|chat-agent|echo|tail|head|ps|lsof|kill)\b)/;
   const bashExecResults = new Map();
   const bashExpanded = new Map();
-  const bashOptions = { attach: true, scope: 'all', expanded: false, notify: true, verify: false, ...loadRaw(STORAGE_KEYS.bashOptions, {}) };
+  const _savedBashOpts = loadRaw(STORAGE_KEYS.bashOptions, {});
+  const bashOptions = {
+    attach: true,
+    scope: 'all',
+    expanded: false,
+    notify: true,
+    autoExec: false,
+    verify: true,
+    ...(_savedBashOpts && typeof _savedBashOpts === 'object' ? _savedBashOpts : {}),
+  };
   let bashTicket = null;
+  let autoExecHref = '';
+  let autoExecSeenMsgs = new Set();
+  const autoExecRanKeys = new Set();
+  const autoExecStableMap = new Map();
+
+  function seedAutoExecBaseline() {
+    autoExecHref = location.href;
+    autoExecSeenMsgs = new Set(Array.from(document.querySelectorAll('model-response message-content[id]'), (n) => n.id));
+    autoExecStableMap.clear();
+  }
   let lastBashSnapshot = '';
 
   function createBashSettings() {
@@ -8971,23 +8990,41 @@ ${s.description || ''}
       saveRaw(STORAGE_KEYS.bashOptions, bashOptions, false);
       if (bridgeState.fabTab === 'bash') renderFloatingFabList(true);
     };
-    function select(label, values, initial, update) {
-      const field = el('label', 'bridge-field', label);
-      const input = el('select', 'bridge-select');
-      for (const [value, text] of Object.entries(values)) input.add(new Option(text, value));
-      input.value = initial;
-      input.onchange = () => update(input.value);
-      field.appendChild(input);
-      panel.appendChild(field);
-      return input;
-    }
-    select('扫描范围', { all: 'Shell 代码块和无标签命令', tagged: '仅标注 Shell 的代码块', protocol: '仅协议块（含错误）' }, bashOptions.scope, value => {
-      bashOptions.scope = value;
-      save();
-    });
+
+    const autoRow = createSwitchRow(
+      '自动执行 Bash 命令',
+      '当前设备全局生效，覆盖本机及所有 SSH 主机的新回复',
+      () => {
+        bashOptions.autoExec = !bashOptions.autoExec;
+        if (bashOptions.autoExec) {
+          seedAutoExecBaseline();
+          showToast('已开启全局自动执行（仅对后续新回复生效）');
+        } else {
+          showToast('已关闭全局自动执行');
+        }
+        sync();
+        save();
+      }
+    );
+    panel.appendChild(autoRow.row);
+
+    const verifyRow = createSwitchRow(
+      '执行后自动回填发送',
+      '自动将输出发送回原对话供智能体验证（可随时关闭）',
+      () => {
+        bashOptions.verify = !bashOptions.verify;
+        sync();
+        save();
+      }
+    );
+    verifyRow.row.style.paddingLeft = '14px';
+    verifyRow.row.style.opacity = '0.94';
+    panel.appendChild(verifyRow.row);
+
     for (const [key, label, hint = ''] of [
-      ['attach', '接入隧道时自动附加 Bash 协议'], ['expanded', '默认展开命令'], ['notify', '执行时发送系统通知'],
-      ['verify', '直接执行后自动验证', '将标准输出和错误信息发送到原对话，请智能体核对任务结果。'],
+      ['attach', '接入隧道时自动附加 Bash 协议'],
+      ['expanded', '默认展开命令'],
+      ['notify', '执行时发送系统通知'],
     ]) {
       const row = createSwitchRow(label, hint, () => {
         bashOptions[key] = !bashOptions[key];
@@ -8998,32 +9035,46 @@ ${s.description || ''}
       row.sw.setAttribute('aria-checked', String(bashOptions[key]));
       panel.appendChild(row.row);
     }
-    const host = select('目标主机', {}, '', selectBridgeHost);
-    const mode = select('执行方式', { manual: '手动确认', direct: '直接执行下一条协议命令（一次）' }, 'manual', () => {
-      if (bashTicket) cancelBashTicket('执行方式已更改');
-      sync();
-    });
-    const btn = el('button', 'bridge-btn primary');
+
+    const field = el('label', 'bridge-field', '扫描范围');
+    const scopeSel = el('select', 'bridge-select');
+    for (const [value, text] of Object.entries({
+      all: 'Shell 代码块和无标签命令',
+      tagged: '仅标注 Shell 的代码块',
+      protocol: '仅协议块（含错误）',
+    })) scopeSel.add(new Option(text, value));
+    scopeSel.value = bashOptions.scope;
+    scopeSel.onchange = () => {
+      bashOptions.scope = scopeSel.value;
+      save();
+    };
+    field.appendChild(scopeSel);
+    panel.appendChild(field);
+
+    const mode = el('select', 'bridge-select');
+    mode.add(new Option('手动确认', 'manual'));
+    mode.add(new Option('直接执行', 'direct'));
+    mode.value = 'manual';
+    mode.hidden = true;
+
+    const btn = el('button', 'bridge-btn');
     btn.type = 'button';
     btn.onclick = ev => {
       if (!ev.isTrusted) return;
       if (bashTicket) return cancelBashTicket('已取消');
-      insertBashPrompt(mode.value === 'direct');
-      if (!bashTicket) mode.value = 'manual';
+      insertBashPrompt(false);
       sync();
     };
     panel.appendChild(btn);
+
     function sync() {
-      const ids = bridgeState.hosts.map(h => h.id);
-      if (host.dataset.ids !== JSON.stringify(ids)) {
-        host.replaceChildren(...ids.map(id => new Option(id, id)));
-        host.dataset.ids = JSON.stringify(ids);
-      }
-      host.value = bridgeState.selectedHost;
-      title.textContent = bashTicket ? `Bash · 等待 ${bashTicket.host} 执行` : 'Bash 扫描与执行';
-      mode.disabled = Boolean(bashTicket);
-      if (bashTicket) mode.value = 'direct';
-      btn.textContent = bashTicket ? '取消本次授权' : mode.value === 'direct' ? '授权一次并填入提示词' : '填入协议提示词';
+      autoRow.sw.setAttribute('aria-checked', String(Boolean(bashOptions.autoExec)));
+      verifyRow.sw.setAttribute('aria-checked', String(Boolean(bashOptions.verify)));
+      verifyRow.row.hidden = !bashOptions.autoExec;
+      title.textContent = bashOptions.autoExec
+        ? `Bash 设置 · 全局自动执行中${bashOptions.verify ? ' + 自动回填' : ''}`
+        : (bashTicket ? `Bash · 等待 ${bashTicket.host} 执行` : 'Bash 扫描与执行');
+      btn.textContent = bashTicket ? '取消本次授权' : '填入协议提示词';
     }
     sync();
     return { panel, mode, sync };
@@ -9124,7 +9175,43 @@ Bash 协助执行约定：
       lastBashSnapshot = snapshot;
       renderFloatingFabList(true);
     }
-    if (!ticket) return;
+    if (!ticket) {
+      if (bashOptions.autoExec && isEffectivelyEnabled() && bridgeState.enabled) {
+        if (autoExecHref !== location.href) {
+          seedAutoExecBaseline();
+          return;
+        }
+        const allMsgs = Array.from(document.querySelectorAll('model-response message-content[id]'));
+        const latest = allMsgs.at(-1);
+        if (!latest || autoExecSeenMsgs.has(latest.id)) return;
+        const resp = latest.closest('model-response');
+        if (!resp || !resp.querySelector('message-actions[footer] copy-button') || resp.querySelector('[aria-busy="true"]')) {
+          autoExecStableMap.delete(latest.id);
+          return;
+        }
+        const sig = `${latest.id}:${latest.textContent}`;
+        if (autoExecStableMap.get(latest.id) !== sig) {
+          autoExecStableMap.set(latest.id, sig);
+          return;
+        }
+        autoExecSeenMsgs.add(latest.id);
+        autoExecStableMap.delete(latest.id);
+        const blocks = items.filter((b) => latest.contains(b.pre) && !b.error && bashHostReady(b.host));
+        for (const b of blocks) {
+          if (autoExecRanKeys.has(b.key)) continue;
+          autoExecRanKeys.add(b.key);
+          runBash(b, {
+            id: b.id || '',
+            host: b.host,
+            cwd: b.cwd,
+            verify: Boolean(bashOptions.verify),
+            href: location.href,
+            port: bridgeState.activePort,
+          });
+        }
+      }
+      return;
+    }
     const messages = Array.from(document.querySelectorAll('model-response message-content[id]'));
     const message = messages.at(-1);
     if (!message || ticket.previous.has(message.id)) return;
@@ -9171,7 +9258,7 @@ Bash 协助执行约定：
     const stillCurrent = () => {
       const turns = document.querySelectorAll('user-query, model-response message-content[id]');
       return bashOptions.verify && isEffectivelyEnabled() && bridgeState.enabled && !bashTicket &&
-        location.href === ticket.href && bridgeState.selectedHost === ticket.host && bridgeState.activePort === ticket.port &&
+        location.href === ticket.href && bridgeState.activePort === ticket.port &&
         message?.isConnected && turns[turns.length - 1] === message && editor?.isConnected && area?.contains(editor) &&
         !area.querySelector('.send-button.stop, [data-test-id="stop-button"], file-preview, .attachment-chip, [data-test-id="file-preview"]');
     };
